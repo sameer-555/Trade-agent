@@ -1,0 +1,122 @@
+[
+  {
+    "date": "2026-06-01",
+    "total_trades": 0,
+    "wins": 0,
+    "losses": 0,
+    "net_pnl": 0.0,
+    "summary": "No trades today \u2014 observation/analysis day with zero market activity.",
+    "winning_patterns": [],
+    "losing_patterns": [],
+    "sector_notes": {},
+    "confidence_accuracy": "N/A",
+    "rules_for_tomorrow": [
+      "Use today's rest day to review recent multi-day patterns before next entry",
+      "Ensure watchlist is updated with fresh RSI/MACD/EMA levels at market open",
+      "Do not force trades to compensate for inactivity \u2014 wait for high-conviction setups",
+      "Pre-define entry and exit levels tonight to avoid reactive decision-making tomorrow"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 35,
+      "min_confidence": 0.7,
+      "notes": "No data to adjust parameters today. Maintain last known settings. Use tomorrow's first signals as a calibration opportunity rather than rushing into trades."
+    }
+  },
+  {
+    "date": "2026-06-02",
+    "total_trades": 27,
+    "wins": 25,
+    "losses": 2,
+    "net_pnl": 771.39,
+    "summary": "Strong mean-reversion day dominated by SBILIFE rotation (20 trades, 20 wins); 2 losses in HCLTECH and ONGC on large-lot entries where signals were identical to winners \u2014 position sizing was the differentiator.",
+    "winning_patterns": [
+      "BB lower band hit + RSI < 30 (extreme oversold) + StochK < 20 + volume 2.5x+ capitulation \u2014 this triple/quad confirmation won on every SBILIFE trade (20/20)",
+      "HCLTECH: RSI 21.3 (deeply extreme) + BB lower band + StochK < 10 + high volume \u2014 won 3/4 times, loss was on the largest lot (12\u21922 lot wins, 12-lot also won, 2-lot loss suggests price timing not signal failure)",
+      "DLF single entry with RSI ~30 + BB hit worked cleanly",
+      "ONGC small lot (9 shares) won; large lot (56 shares) lost \u2014 signal was identical, position size caused loss"
+    ],
+    "losing_patterns": [
+      "ONGC 56-share entry: Same signal as the 9-share winner (BB hit, StochK 8.7, volume 2.85x) but outsized position amplified adverse tick movement into a \u20b9100.80 loss \u2014 large qty on lower-confidence (0.65) stock is the problem",
+      "HCLTECH 2-share entry at conf=0.82 lost \u20b920.80 \u2014 likely a re-entry after prior wins at the same signal level; signal was stale/repeated rather than fresh",
+      "Both losses share a common thread: either oversized quantity relative to confidence level, or repeated re-entry on the same static signal without price improvement"
+    ],
+    "sector_notes": {
+      "Insurance (SBILIFE)": "Exceptional \u2014 20/20 wins today on a clean repeating rotation pattern. BB+RSI+StochK+volume setup is highly reliable. Continue but monitor for setup exhaustion as RSI/StochK will normalize.",
+      "IT (HCLTECH)": "Mostly positive (3W/1L) but the loss came on a repeated re-entry with conf=0.82 on a stale signal. Treat each re-entry as a new risk event, not a guaranteed continuation.",
+      "Energy (ONGC)": "1W/1L \u2014 the signal itself is valid but position sizing on a 0.65-confidence stock at 56 shares is reckless. Max 10\u201315 shares on ONGC-class setups.",
+      "Realty (DLF)": "1/1 win \u2014 clean single entry, no overtrading. Keep as watchlist candidate.",
+      "Banking": "Not traded today \u2014 neutral"
+    },
+    "confidence_accuracy": "Conf 0.78\u20130.82 won 90%+ but the one 0.82 loss (HCLTECH re-entry) suggests high confidence on a stale/repeated signal is misleading. Conf 0.65 (ONGC) was 1W/1L \u2014 confirms that below 0.70 needs strict position size caps. Confidence is well-calibrated only when the signal is fresh, not recycled.",
+    "rules_for_tomorrow": [
+      "SBILIFE rotation pattern remains valid \u2014 but cap total SBILIFE exposure at 10 trades per day to avoid over-concentration risk; if setup RSI/StochK values have normalized, do not force the trade",
+      "No re-entry on the same stock using identical static signal values (same RSI 21.3, same StochK 14.0) \u2014 require at least a new price leg or indicator update before re-entering",
+      "ONGC and any stock with confidence < 0.70: maximum 10\u201312 shares regardless of signal quality \u2014 today's \u20b9100.80 loss on 56 shares wiped out the 9-share win entirely",
+      "For HCLTECH re-entries: require RSI to have further deteriorated OR price to have made a new low vs. prior entry \u2014 do not re-enter on the same candle signal",
+      "Minimum confidence 0.72 for any trade; 0.65-confidence trades allowed only with strict qty cap (\u226412 shares)",
+      "When a rotation pattern hits 5+ consecutive wins (like SBILIFE today), reduce qty per trade by 25% as mean-reversion exhaustion risk increases",
+      "Log whether each entry signal is FRESH or REPEAT \u2014 only take REPEAT signals if price has extended further from the BB band"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 30,
+      "stoch_k_threshold": 20,
+      "min_confidence": 0.72,
+      "max_qty_below_070_confidence": 12,
+      "max_same_stock_trades_per_day": 10,
+      "re_entry_rule": "Require new price low or RSI drop of at least 2 points vs. prior entry before re-entering same signal",
+      "rotation_pattern_qty_reduction": "After 5 consecutive wins on same setup, reduce lot size by 25%",
+      "notes": "Core edge is solid (BB+RSI+StochK+volume confluence). Problem is not signal quality \u2014 it is position sizing on low-confidence names and stale re-entries. Tighten qty discipline and freshness checks."
+    }
+  },
+  {
+    "date": "2026-06-03",
+    "total_trades": 18,
+    "wins": 14,
+    "losses": 4,
+    "net_pnl": 2667.83,
+    "summary": "Strong mean-reversion day with BB oversold setups dominating; TECHM and BAJAJFINSV were standout performers while TORNTPHARM was the sole problematic stock with 2 repeat-signal losses",
+    "winning_patterns": [
+      "BB lower band hit + RSI < 35 + StochK < 28 + volume \u2265 2x \u2014 TECHM (all 3 trades), LUPIN, TORNTPHARM (first entry only): highest-conviction cluster",
+      "BB lower band hit + StochK < 22 + volume \u2265 1.8x + EMA bullish + close above BB \u2014 BAJAJFINSV (both trades), BRITANNIA (both trades): reliable even without deep RSI oversold",
+      "High scan score (\u226510) strongly correlated with wins \u2014 TECHM score=11 (3W), AUROPHARMA score=10 (2W 1L), NMDC score=8 (W): score \u2265 9 was a useful filter",
+      "Confidence \u2265 0.68 with full indicator stack (BB + RSI + StochK + volume + EMA) \u2014 all TECHM and BRITANNIA wins sat here"
+    ],
+    "losing_patterns": [
+      "TORNTPHARM repeat entries (2nd and 3rd trades) using identical signal values (RSI 30.5, StochK 29.3) \u2014 price had not extended further from BB band, classic repeat-signal trap as flagged in yesterday's rules",
+      "AUROPHARMA second entry at confidence 0.65 \u2014 StochK 34.9 is only 'moderate' oversold, not deep; volume was strong but RSI was not confirmed oversold; marginal setup that did not hold",
+      "LICI: RSI 39.5 is clearly not oversold (threshold should be \u2264 35); only StochK barely qualified; weakest signal of the day produced the loss",
+      "Low confidence (0.62\u20130.65) entries without RSI confirmation \u2014 LICI (0.65, RSI 39.5), AUROPHARMA reentry (0.65), POWERGRID (0.62): two of these lost or near-flat, none were high-conviction"
+    ],
+    "sector_notes": {
+      "IT": "strong \u2014 TECHM delivered \u20b91865.90 across 3 trades; BB+RSI+StochK combo highly reliable here today",
+      "Pharma": "mixed \u2014 LUPIN and AUROPHARMA (partial) won but TORNTPHARM was a 2-trade loss on repeat signals; TORNTPHARM specifically: avoid re-entry on same signal values",
+      "FMCG": "positive \u2014 BRITANNIA 2/2 wins; StochK oversold + volume capitulation pattern working well",
+      "FinancialServices": "strong \u2014 BAJAJFINSV 2/2 wins with EMA bullish alignment being the key differentiator",
+      "Energy/Utilities": "weak \u2014 POWERGRID near-flat (\u20b96.50 on 130 shares), NMDC minimal gain (\u20b936 on 200 shares); large qty required for small P&L suggests poor risk-reward; LICI loss confirms this cluster underperformed",
+      "Mining": "neutral \u2014 NMDC won but P&L minimal relative to capital deployed"
+    },
+    "confidence_accuracy": "Confidence \u2265 0.68 won 10/11 (91%); confidence 0.65\u20130.67 won 4/6 (67%) including both TORNTPHARM repeat losses; confidence 0.62 went 1/2 \u2014 high confidence genuinely predictive today, low confidence was the loss cluster",
+    "rules_for_tomorrow": [
+      "HARD RULE: RSI must be \u2264 35 for any buy entry \u2014 LICI at RSI 39.5 was not oversold; today's rule was already 35 but LICI slipped through; flag and reject any RSI above 35 at signal generation",
+      "HARD RULE: No repeat entries on the same stock using identical RSI/StochK values unless price has made a new low vs. prior entry AND candle has closed \u2014 TORNTPHARM cost \u20b9119.60 on this exact pattern (same RSI 30.5, same StochK 29.3 across 3 entries)",
+      "Minimum confidence 0.68 for entry \u2014 confidence 0.65 trades were responsible for 3 of 4 losses/near-misses today; 0.72 trades went 1W/2L only due to TORNTPHARM repeat issue, not the confidence level itself",
+      "Require scan score \u2265 9 for any new position \u2014 TECHM (11), AUROPHARMA (10), LUPIN (9), NMDC (8) all had scores; LICI and POWERGRID had no score mentioned, and both underperformed",
+      "Energy/Utilities sector (POWERGRID, LICI, NMDC): cap at 50 shares maximum and require confidence \u2265 0.70 \u2014 capital deployed vs P&L ratio is deeply unfavorable in this cluster",
+      "StochK must be \u2264 30 for entry \u2014 StochK 34.9 (AUROPHARMA second entry) and StochK 29.3 (TORNTPHARM borderline) represent the noise zone; \u2264 28 preferred, \u2264 30 as hard ceiling",
+      "TORNTPHARM specifically: only 1 entry allowed per day on this symbol given today's repeated false signal pattern \u2014 place a single-entry flag after first trade",
+      "For stocks with confidence 0.68\u20130.70: require ALL of BB lower band hit + RSI \u2264 35 + StochK \u2264 28 + volume \u2265 2x \u2014 all 4 must align, not 3 of 4",
+      "TECHM pattern remains highly valid \u2014 BB+RSI+StochK oversold with scan score \u2265 10 is a premium setup; allow up to 3 entries if each has a new price leg lower",
+      "Pre-screen tonight: identify which watchlist stocks have RSI naturally resetting (not the same static values as today) \u2014 fresh setups only"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 35,
+      "stoch_k_buy_threshold": 30,
+      "min_confidence": 0.68,
+      "min_scan_score": 9,
+      "max_shares_energy_utilities": 50,
+      "max_entries_per_symbol_per_day": 2,
+      "repeat_entry_requirement": "new_price_low_required",
+      "notes": "Core BB mean-reversion strategy is working well \u2014 do not loosen parameters. Tighten RSI strictly to 35, enforce StochK \u2264 30, raise min confidence to 0.68. The losses today were all rule violations that already existed \u2014 execution discipline is the issue, not the strategy itself. TORNTPHARM repeat-signal rule from yesterday was broken today costing \u20b9119.60; enforce the single-entry-per-symbol flag in the system."
+    }
+  }
+]

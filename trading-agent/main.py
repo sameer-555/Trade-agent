@@ -1,0 +1,2075 @@
+"""
+main.py — Entry point, scheduler, and startup/recovery logic.
+
+Scheduling (all IST / Asia/Kolkata):
+  - 9:10am daily      : reset_daily(), morning INFO alert
+  - 9:15am–3:15pm, every 5 min, Mon–Fri : agent cycle
+  - 3:00pm daily      : squareoff all intraday positions
+  - 3:30pm daily      : generate and send daily summary
+  - 4:00pm daily      : post-market learning cycle
+
+Startup / resume sequence (always runs before scheduler):
+  1. Load bot_state.json checkpoint to detect what ran before a crash
+  2. Run missed scheduled jobs (morning reset, learning) if the bot was down
+  3. Reconcile fills that occurred while the bot was offline
+  4. Ensure every open position has a live SL-M order
+  5. Detect orphaned Kite positions with no journal record and create emergency records
+  6. If restarting within market hours, fire an immediate agent cycle
+"""
+
+import json
+import logging
+import signal
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from apscheduler.executors.pool import ThreadPoolExecutor as APSThreadPoolExecutor
+from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+from dotenv import load_dotenv
+load_dotenv()  # must run before any module-level code reads os.environ (e.g. Anthropic())
+
+import config
+import journal
+import learning
+import risk_manager
+import market_data
+import agent
+import alerts
+import telegram_agent
+from kite_client import KiteClient, KiteConnectionError
+
+IST = ZoneInfo("Asia/Kolkata")
+
+# ---------------------------------------------------------------------------
+# Logging setup — IST timestamps, file + console handlers
+# ---------------------------------------------------------------------------
+
+class _ISTFormatter(logging.Formatter):
+    def converter(self, timestamp):  # type: ignore[override]
+        return datetime.fromtimestamp(timestamp, tz=IST).timetuple()
+
+    def formatTime(self, record, datefmt=None):
+        ct = datetime.fromtimestamp(record.created, tz=IST)
+        if datefmt:
+            return ct.strftime(datefmt)
+        return ct.strftime("%Y-%m-%d %H:%M:%S IST")
+
+
+def _setup_logging() -> None:
+    fmt = _ISTFormatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG)
+
+    fh = logging.FileHandler(config.LOG_FILE, encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(fmt)
+
+    ch = logging.StreamHandler(sys.stdout)
+    ch.setLevel(logging.INFO)
+    ch.setFormatter(fmt)
+
+    root.addHandler(fh)
+    root.addHandler(ch)
+
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Global state
+# ---------------------------------------------------------------------------
+
+_kite: KiteClient = None  # type: ignore[assignment]
+_scheduler: BlockingScheduler = None  # type: ignore[assignment]
+_profit_target_alerted: bool = False      # reset each morning; prevents repeat alerts
+_traded_symbols_today: dict = {}          # symbol → entry count today
+_unrealised_loss_alerted: set = set()     # kite_order_ids already warned; prevents per-cycle spam
+
+
+# ---------------------------------------------------------------------------
+# State checkpoint — persisted across crashes so the bot can resume cleanly
+# ---------------------------------------------------------------------------
+
+_state_path = Path(config.BOT_STATE_FILE)
+
+
+def _save_bot_state(**kwargs) -> None:
+    """Merge kwargs into the on-disk state checkpoint (keyed by today's date)."""
+    try:
+        existing: dict = {}
+        if _state_path.exists():
+            try:
+                existing = json.loads(_state_path.read_text())
+            except Exception:
+                pass
+        existing.update(kwargs)
+        existing["date"] = datetime.now(IST).date().isoformat()
+        _state_path.write_text(json.dumps(existing, indent=2))
+    except Exception as exc:
+        logger.warning("Could not save bot state: %s", exc)
+
+
+def _load_bot_state() -> dict:
+    """Return the last persisted state dict, or {} if none exists."""
+    try:
+        if _state_path.exists():
+            data = json.loads(_state_path.read_text())
+            if isinstance(data, dict):
+                return data
+    except Exception as exc:
+        logger.warning("Could not load bot state: %s", exc)
+    return {}
+
+
+# ---------------------------------------------------------------------------
+# Runtime overrides — persistent config changes that survive restarts
+# ---------------------------------------------------------------------------
+
+def _load_runtime_overrides() -> None:
+    """
+    Apply any parameter overrides saved by the Telegram agent to runtime_overrides.json.
+    Called once at startup before the scheduler starts.
+    """
+    path = Path("runtime_overrides.json")
+    if not path.exists():
+        return
+    try:
+        overrides = json.loads(path.read_text())
+        _RISK_KEYS = {
+            "max_open_positions", "position_size_pct",
+            "daily_loss_limit_pct", "per_trade_stop_loss_pct",
+        }
+        for param, value in overrides.items():
+            if param in _RISK_KEYS:
+                config.AGENT_RISK_PARAMS[param] = value
+                logger.info("Runtime override applied: %s = %s", param, value)
+            elif param == "min_entry_confidence":
+                config.MIN_ENTRY_CONFIDENCE = float(value)
+                logger.info("Runtime override applied: min_entry_confidence = %s", value)
+            elif param == "dry_run_capital":
+                pass  # intentionally ignored — DRY_RUN_CAPITAL is set in config.py only
+            # 'paused' is not applied at startup — bot always starts unpaused
+    except Exception as exc:
+        logger.warning("Failed to load runtime_overrides.json: %s", exc)
+
+
+# ---------------------------------------------------------------------------
+# Recovery
+# ---------------------------------------------------------------------------
+
+def _run_recovery() -> None:
+    """
+    Full resume sequence on every startup:
+      1. Detect missed jobs (morning reset, learning) and run them now
+      2. Reconcile fills that occurred while the bot was offline
+      3. Ensure every open position has a live SL-M order
+      4. Detect orphaned Kite positions (no journal record) and create emergency records
+    """
+    logger.info("=== RECOVERY MODE START ===")
+
+    state = _load_bot_state()
+    today_str = datetime.now(IST).date().isoformat()
+    now_ist = datetime.now(IST)
+    is_same_day = state.get("date") == today_str
+
+    # ------------------------------------------------------------------
+    # 1. Morning reset — run if the bot was down at 9:10am
+    # ------------------------------------------------------------------
+    morning_reset_threshold = now_ist.replace(hour=9, minute=10, second=0, microsecond=0)
+    if now_ist >= morning_reset_threshold and market_data.is_market_open_today():
+        if not is_same_day or not state.get("morning_reset_done"):
+            logger.info("Recovery: morning reset was missed — running now")
+            try:
+                risk_manager.reset_daily()
+                _save_bot_state(morning_reset_done=True)
+            except Exception as exc:
+                logger.error("Recovery: morning reset failed: %s", exc)
+
+    # ------------------------------------------------------------------
+    # 1b. Repopulate in-memory same-day guards from journal (crash recovery)
+    # ------------------------------------------------------------------
+    global _traded_symbols_today, _unrealised_loss_alerted
+    today_trades = journal.get_trades_by_date()
+    for t in today_trades:
+        if t.get("action", "").lower() == "buy":
+            sym = t["symbol"]
+            _traded_symbols_today[sym] = _traded_symbols_today.get(sym, 0) + 1
+    if _traded_symbols_today:
+        logger.info("Repopulated traded_symbols_today from journal: %s", _traded_symbols_today)
+
+    # ------------------------------------------------------------------
+    # 2. Fetch live Kite state
+    # ------------------------------------------------------------------
+    try:
+        portfolio = _kite.get_portfolio()
+        orders = _kite.get_orders()
+        positions = portfolio.get("net", [])
+        open_positions = [p for p in positions if p.get("quantity", 0) != 0]
+    except KiteConnectionError as exc:
+        logger.critical("Recovery: cannot connect to Kite: %s", exc)
+        alerts.send_alert(
+            "Startup recovery failed",
+            f"Kite MCP unreachable: {exc}",
+            severity="CRITICAL",
+        )
+        return
+
+    # ------------------------------------------------------------------
+    # 3. Reconcile fills that happened while the bot was offline
+    # ------------------------------------------------------------------
+    logger.info("Recovery: reconciling fills since last cycle")
+    _reconcile_sl_fills()
+
+    # ------------------------------------------------------------------
+    # 4. Ensure every open position has a live SL-M order
+    # ------------------------------------------------------------------
+    sl_symbols: set[str] = {
+        order.get("tradingsymbol", "")
+        for order in orders
+        if order.get("order_type") in ("SL-M", "SL")
+        and order.get("status") not in ("CANCELLED", "REJECTED", "COMPLETE")
+    }
+
+    missing_sl_count = 0
+    for pos in open_positions:
+        symbol = pos.get("tradingsymbol", "")
+        qty = pos.get("quantity", 0)
+        if symbol in sl_symbols:
+            continue
+
+        missing_sl_count += 1
+        logger.warning("RECOVERY: missing SL for %s qty=%d — placing emergency SL", symbol, qty)
+        try:
+            quote = _kite.get_quote(symbol)
+            ltp = float(
+                quote.get(f"NSE:{symbol}", {}).get("last_price", 0)
+                or pos.get("average_price", 0)
+            )
+            sl_price = ltp * (1 - config.AGENT_RISK_PARAMS["per_trade_stop_loss_pct"])
+            sl_action = "SELL" if qty > 0 else "BUY"
+            sl_order_id = _kite.place_sl_order(
+                symbol=symbol,
+                exchange=pos.get("exchange", "NSE"),
+                action=sl_action,
+                quantity=abs(qty),
+                trigger_price=round(sl_price, 2),
+            )
+            logger.info("RECOVERY: emergency SL placed for %s → sl_order_id=%s", symbol, sl_order_id)
+            for t in journal.get_open_trades():
+                if t["symbol"] == symbol and not t.get("kite_sl_order_id"):
+                    journal.update_sl_order_id(t["kite_order_id"], sl_order_id)
+                    break
+        except Exception as exc:
+            logger.error("RECOVERY: failed to place SL for %s: %s", symbol, exc)
+
+    # ------------------------------------------------------------------
+    # 5. Detect orphaned Kite positions (position in Kite, nothing in journal)
+    # ------------------------------------------------------------------
+    open_journal_symbols = {t["symbol"] for t in journal.get_open_trades()}
+    orphan_count = 0
+    for pos in open_positions:
+        symbol = pos.get("tradingsymbol", "")
+        qty = int(pos.get("quantity", 0))
+        if symbol in open_journal_symbols or qty <= 0:
+            continue
+
+        orphan_count += 1
+        avg_price = float(pos.get("average_price") or 0)
+        sl_price = round(avg_price * (1 - config.AGENT_RISK_PARAMS["per_trade_stop_loss_pct"]), 2)
+        logger.warning(
+            "RECOVERY: orphaned position %s qty=%d avg=₹%.2f — creating emergency journal record",
+            symbol, qty, avg_price,
+        )
+        journal.log_trade({
+            "symbol": symbol,
+            "action": "buy",
+            "quantity": qty,
+            "price": avg_price,
+            "stop_loss": sl_price,
+            "target": round(avg_price * 1.03, 2),
+            "trade_type": "intraday",
+            "reasoning": "Recovered on restart — no prior journal record found",
+            "confidence": 0.0,
+            "kite_order_id": f"recovered_{symbol}_{today_str}",
+            "kite_sl_order_id": "",
+        })
+
+    # ------------------------------------------------------------------
+    # 6. Post-market learning — run if bot was down at 4pm
+    # ------------------------------------------------------------------
+    learning_threshold = now_ist.replace(hour=16, minute=0, second=0, microsecond=0)
+    if now_ist >= learning_threshold and market_data.is_market_open_today():
+        if not is_same_day or not state.get("learning_done"):
+            logger.info("Recovery: post-market learning was missed — running now")
+            # Mark as done BEFORE running so a second restart at exactly 4pm doesn't double-fire
+            _save_bot_state(learning_done=True)
+            try:
+                lessons = learning.run_daily_learning()
+                if lessons:
+                    logger.info("Recovery: learning complete — %d rules for tomorrow",
+                                len(lessons.get("rules_for_tomorrow", [])))
+            except Exception as exc:
+                logger.error("Recovery: learning run failed: %s", exc)
+
+    summary = (
+        f"{len(open_positions)} open position(s) | "
+        f"{missing_sl_count} missing SL(s) fixed | "
+        f"{orphan_count} orphaned position(s) recovered"
+    )
+    logger.info("=== RECOVERY MODE END: %s ===", summary)
+    alerts.send_alert(
+        "Bot restarted — recovery complete",
+        summary,
+        severity="WARNING" if (missing_sl_count > 0 or orphan_count > 0) else "INFO",
+    )
+
+
+def _maybe_schedule_immediate_cycle() -> None:
+    """
+    If restarting within market hours (9:30–14:59), register a one-shot agent cycle
+    that fires as soon as the scheduler starts — avoids blocking startup.
+    """
+    now_ist = datetime.now(IST)
+    if not market_data.is_market_open_today():
+        return
+    start = now_ist.replace(hour=9, minute=30, second=0, microsecond=0)
+    end = now_ist.replace(hour=14, minute=59, second=0, microsecond=0)
+    if start <= now_ist <= end:
+        logger.info("Restart within market hours — scheduling immediate catch-up cycle")
+        _scheduler.add_job(
+            _job_agent_cycle,
+            DateTrigger(run_date=datetime.now(IST)),
+            id="immediate_catch_up",
+            name="Immediate Catch-Up (restart recovery)",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Scheduled jobs
+# ---------------------------------------------------------------------------
+
+def _job_morning_reset() -> None:
+    global _profit_target_alerted, _traded_symbols_today, _unrealised_loss_alerted
+    _profit_target_alerted = False
+    _traded_symbols_today = {}
+    _unrealised_loss_alerted = set()
+    logger.info("Morning reset triggered")
+    if not market_data.is_market_open_today():
+        nxt = market_data.next_trading_day()
+        logger.info("Today is a market holiday — skipping reset. Next session: %s", nxt)
+        return
+    risk_manager.reset_daily()
+    # Reset the daily state checkpoint for the new trading day
+    _save_bot_state(morning_reset_done=True, learning_done=False, last_cycle_ist=None)
+    try:
+        try:
+            portfolio = _kite.get_portfolio()
+            capital = risk_manager.compute_current_capital(_kite)
+        except KiteConnectionError:
+            portfolio = {"net": [], "day": []}
+            capital = config.DRY_RUN_CAPITAL if config.DRY_RUN else config.INITIAL_CAPITAL
+        limits = risk_manager.compute_daily_limits(capital)
+        positions = portfolio.get("net", [])
+        open_count = len([p for p in positions if p.get("quantity", 0) != 0])
+        dry    = " [DRY RUN]" if config.DRY_RUN else ""
+        fo_tag = "  ⚠️ F&O EXPIRY — no new entries today" if market_data.is_fo_expiry_day() else ""
+        alerts.send_alert(
+            f"Market Open{dry} — Bot active",
+            (
+                f"Capital: ₹{capital:,.2f}\n"
+                f"Max loss/day: ₹{limits['daily_loss_limit']:,.2f}  "
+                f"Max/trade: ₹{limits['max_position_size']:,.2f}\n"
+                f"Profit target: ₹{capital * config.DAILY_PROFIT_TARGET_PCT:,.2f}\n"
+                f"Open positions: {open_count}"
+                f"{fo_tag}"
+            ),
+            severity="INFO",
+        )
+    except Exception as exc:
+        logger.error("Morning reset alert failed: %s", exc)
+
+
+def _trade_charges(entry_price: float, exit_price: float, quantity: int) -> float:
+    """Thin wrapper so callers don't import risk_manager directly for charges."""
+    return risk_manager.compute_trade_charges(entry_price, exit_price, quantity)
+
+
+def _pnl_str(gross: float, charges: float) -> str:
+    """Format 'net ₹+X (gross ₹Y − chg ₹Z)' for alert messages."""
+    net = gross - charges
+    return f"₹{net:+.2f} net  (gross ₹{gross:+.2f} − chg ₹{charges:.2f})"
+
+
+def _wait_for_fill(order_id: str, timeout: int = 15) -> Optional[float]:
+    """
+    Poll order status until COMPLETE or REJECTED/CANCELLED.
+    Returns the average fill price on success, None on rejection or timeout.
+    In DRY_RUN mode, simulates an instant fill at the current live LTP.
+    """
+    if config.DRY_RUN and order_id.startswith("DRYRUN_"):
+        # Parse symbol from fake order_id: DRYRUN_BUY_RELIANCE_<ts> or DRYRUN_SLM_RELIANCE_<ts>
+        parts = order_id.split("_")
+        symbol = parts[2] if len(parts) >= 3 else ""
+        ltp = 0.0
+        if symbol:
+            try:
+                quote = _kite.get_quote(symbol)
+                ltp = float(quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0)
+            except Exception:
+                ltp = market_data.get_ltp(symbol)
+        fill_price = ltp if ltp > 0 else 1.0  # 1.0 fallback so journal entries are valid
+        logger.info("[DRY RUN] Simulated fill for %s at ₹%.2f", order_id, fill_price)
+        return fill_price
+
+    for _ in range(timeout):
+        time.sleep(1)
+        try:
+            status = _kite.get_order_status(order_id)
+            state = status.get("status", "")
+            if state == "COMPLETE":
+                price = float(status.get("average_price") or 0)
+                logger.info("Order %s filled at ₹%.2f", order_id, price)
+                return price if price > 0 else None
+            if state in ("REJECTED", "CANCELLED"):
+                logger.warning("Order %s was %s: %s", order_id, state,
+                               status.get("status_message", ""))
+                return None
+        except Exception as exc:
+            logger.warning("Fill check error for order %s: %s", order_id, exc)
+
+    # Timeout — attempt cancellation to prevent a ghost fill with no journal record.
+    # If the cancel fails or the order already filled while we were retrying, log and
+    # do a final status check so callers at least see the real state.
+    logger.warning("Order %s fill not confirmed within %ds — attempting cancel", order_id, timeout)
+    try:
+        _kite.cancel_order(order_id)
+        logger.info("Order %s cancelled after timeout", order_id)
+    except Exception as exc:
+        logger.warning("Could not cancel timed-out order %s: %s — doing final status check", order_id, exc)
+        try:
+            status = _kite.get_order_status(order_id)
+            state = status.get("status", "")
+            if state == "COMPLETE":
+                price = float(status.get("average_price") or 0)
+                logger.warning("Order %s filled AFTER timeout at ₹%.2f — returning late fill", order_id, price)
+                return price if price > 0 else None
+        except Exception:
+            pass
+    return None
+
+
+def _reconcile_sl_fills() -> None:
+    """
+    Detect exchange-triggered SL exits by comparing the journal against live positions.
+    Runs at the start of every cycle to catch SL-M fires that happened between cycles.
+    DRY_RUN trades are skipped here — their exits are handled by _check_dry_run_sl_triggers().
+    """
+    try:
+        all_open = journal.get_open_trades()
+        # Filter to real (non-DRY_RUN) trades only
+        open_trades = [t for t in all_open if not (t.get("kite_order_id", "") or "").startswith("DRYRUN_")]
+        if not open_trades:
+            return
+
+        portfolio = _kite.get_portfolio()
+        live_positions = {
+            p["tradingsymbol"]: p
+            for p in portfolio.get("net", [])
+            if p.get("quantity", 0) != 0
+        }
+        orders = _kite.get_orders()
+
+        # Index completed SELL orders by symbol for fast lookup
+        completed_sells: dict[str, dict] = {}
+        for order in orders:
+            if (
+                order.get("status") == "COMPLETE"
+                and order.get("transaction_type") == "SELL"
+            ):
+                sym = order.get("tradingsymbol", "")
+                # Keep the most recent completed sell per symbol
+                existing = completed_sells.get(sym)
+                if not existing or order.get("order_timestamp", "") > existing.get("order_timestamp", ""):
+                    completed_sells[sym] = order
+
+        for trade in open_trades:
+            symbol = trade["symbol"]
+            if symbol in live_positions:
+                continue  # Position still open — nothing to reconcile
+
+            # Position is gone but journal still shows it open
+            closing_order = completed_sells.get(symbol)
+            if not closing_order:
+                logger.warning(
+                    "RECONCILE: %s position gone but no completed SELL found — manual close?",
+                    symbol,
+                )
+                continue
+
+            exit_price = float(closing_order.get("average_price") or 0)
+            if exit_price <= 0:
+                continue
+
+            entry_price = float(trade.get("entry_price") or 0)
+            qty = int(trade.get("quantity", 0))
+            is_long = trade.get("action", "buy").lower() == "buy"
+            gross_pnl = (exit_price - entry_price) * qty if is_long else (entry_price - exit_price) * qty
+            charges   = _trade_charges(entry_price, exit_price, qty)
+            net_pnl   = round(gross_pnl - charges, 2)
+
+            journal.update_outcome(trade["kite_order_id"], exit_price, net_pnl)
+            risk_manager.record_trade_pnl(net_pnl)
+            logger.info(
+                "RECONCILE: %s closed at ₹%.2f | P&L %s (SL or external exit)",
+                symbol, exit_price, _pnl_str(gross_pnl, charges),
+            )
+            today_pnl = risk_manager.get_today_pnl()
+            alerts.send_alert(
+                f"SL triggered: {symbol}",
+                f"Exit ₹{exit_price:.2f} | P&L {_pnl_str(gross_pnl, charges)}",
+                severity="WARNING",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+    except Exception as exc:
+        logger.error("_reconcile_sl_fills failed: %s", exc)
+
+
+def _update_trailing_stops() -> None:
+    """
+    For each open long position, trail the SL-M order up if price has moved favorably.
+    Runs at the start of every cycle — lightweight, skips if no open trades.
+    """
+    open_trades = journal.get_open_trades()
+    if not open_trades:
+        return
+
+    for trade in open_trades:
+        symbol = trade["symbol"]
+        entry_price = float(trade.get("entry_price") or 0)
+        current_sl = float(trade.get("current_sl_price") or trade.get("stop_loss") or 0)
+        kite_order_id = trade.get("kite_order_id", "")
+        kite_sl_order_id = trade.get("kite_sl_order_id", "")
+        qty = int(trade.get("quantity", 0))
+
+        if entry_price <= 0 or current_sl <= 0 or qty <= 0:
+            continue
+
+        try:
+            try:
+                quote = _kite.get_quote(symbol)
+                ltp = float(quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0)
+            except Exception:
+                ltp = market_data.get_ltp(symbol)
+            if ltp <= 0:
+                continue
+
+            # Only trail once trade is sufficiently in profit
+            activation = entry_price * (1 + config.TRAILING_SL_ACTIVATION_PCT)
+            if ltp < activation:
+                continue
+
+            new_sl = round(ltp * (1 - config.TRAILING_SL_PCT), 2)
+            if new_sl <= current_sl:
+                continue  # no improvement
+
+            logger.info(
+                "TRAILING SL: %s LTP=₹%.2f | %.2f → %.2f",
+                symbol, ltp, current_sl, new_sl,
+            )
+
+            if kite_sl_order_id:
+                try:
+                    _kite.cancel_order(kite_sl_order_id)
+                except Exception as exc:
+                    logger.warning("Cancel old SL for %s failed: %s", symbol, exc)
+
+            new_sl_order_id = _kite.place_sl_order(
+                symbol=symbol,
+                exchange=trade.get("exchange", "NSE"),
+                action="SELL",
+                quantity=qty,
+                trigger_price=new_sl,
+                trade_type=trade.get("trade_type", "intraday"),
+            )
+            journal.update_trailing_sl(kite_order_id, new_sl, new_sl_order_id)
+
+        except Exception as exc:
+            logger.error("Trailing SL update failed for %s: %s", symbol, exc)
+
+
+def _get_dry_run_open_positions() -> list[dict]:
+    """
+    Build a live-enriched position list from DRY_RUN journal trades.
+    Fetches current LTP for each position so Claude gets real unrealised P&L.
+    Returns in the same format as Kite portfolio["net"] entries.
+    """
+    open_trades = journal.get_open_trades()
+    positions = []
+    for trade in open_trades:
+        if not (trade.get("kite_order_id", "") or "").startswith("DRYRUN_"):
+            continue
+        symbol = trade["symbol"]
+        entry_price = float(trade.get("entry_price") or 0)
+        qty = int(trade.get("quantity", 0))
+        if qty <= 0 or entry_price <= 0:
+            continue
+        ltp = entry_price
+        try:
+            quote = _kite.get_quote(symbol)
+            ltp = float(quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0) or entry_price
+        except Exception:
+            ltp = market_data.get_ltp(symbol) or entry_price
+        positions.append({
+            "tradingsymbol": symbol,
+            "exchange": trade.get("exchange", "NSE"),
+            "quantity": qty,
+            "average_price": entry_price,
+            "last_price": ltp,
+            "pnl": round((ltp - entry_price) * qty, 2),
+            "product": "MIS",
+        })
+    return positions
+
+
+def _check_dry_run_sl_triggers(today_pnl: dict) -> None:
+    """
+    DRY_RUN only: simulate SL exits by comparing live LTP against each open
+    trade's stop_loss. Called once per cycle in place of _reconcile_sl_fills().
+    """
+    open_trades = journal.get_open_trades()
+    for trade in open_trades:
+        if not (trade.get("kite_order_id", "") or "").startswith("DRYRUN_"):
+            continue
+        symbol = trade["symbol"]
+        stop_loss = float(trade.get("current_sl_price") or trade.get("stop_loss") or 0)
+        entry_price = float(trade.get("entry_price") or 0)
+        qty = int(trade.get("quantity", 0))
+        kite_order_id = trade.get("kite_order_id", "")
+        if stop_loss <= 0 or qty <= 0 or entry_price <= 0:
+            continue
+        try:
+            try:
+                quote = _kite.get_quote(symbol)
+                ltp = float(quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0)
+            except Exception:
+                ltp = market_data.get_ltp(symbol)
+            if ltp <= 0 or ltp > stop_loss:
+                continue
+            # Price has breached the stop — simulate exit at SL price
+            gross_pnl = (stop_loss - entry_price) * qty
+            charges   = _trade_charges(entry_price, stop_loss, qty)
+            net_pnl   = round(gross_pnl - charges, 2)
+            journal.update_outcome(kite_order_id, stop_loss, net_pnl)
+            risk_manager.record_trade_pnl(net_pnl)
+            logger.info(
+                "[DRY RUN] SL triggered: %s | LTP ₹%.2f ≤ SL ₹%.2f | P&L %s",
+                symbol, ltp, stop_loss, _pnl_str(gross_pnl, charges),
+            )
+            alerts.send_alert(
+                f"[DRY RUN] SL triggered: {symbol}",
+                f"LTP ₹{ltp:.2f} hit stop ₹{stop_loss:.2f} | P&L {_pnl_str(gross_pnl, charges)}",
+                severity="WARNING",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+        except Exception as exc:
+            logger.warning("[DRY RUN] SL check failed for %s: %s", symbol, exc)
+
+
+def _check_partial_profit() -> None:
+    """
+    Book 50% of a position when unrealised gain reaches 1× initial risk.
+    Move the remaining SL to breakeven so the trade can't become a loss.
+    Only fires once per trade (partial_booked flag).
+    """
+    open_trades = journal.get_open_trades()
+    if not open_trades:
+        return
+
+    for trade in open_trades:
+        if trade.get("partial_booked", 0):
+            continue
+
+        symbol = trade["symbol"]
+        entry_price = float(trade.get("entry_price") or 0)
+        stop_loss = float(trade.get("stop_loss") or 0)
+        qty = int(trade.get("quantity", 0))
+        kite_order_id = trade.get("kite_order_id", "")
+        kite_sl_order_id = trade.get("kite_sl_order_id", "")
+
+        if entry_price <= 0 or stop_loss <= 0 or qty < 2:
+            continue
+
+        risk_per_share = entry_price - stop_loss
+        if risk_per_share <= 0:
+            continue
+
+        partial_target = entry_price + risk_per_share * config.PARTIAL_PROFIT_RR
+
+        try:
+            try:
+                quote = _kite.get_quote(symbol)
+                ltp = float(quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0)
+            except Exception:
+                ltp = market_data.get_ltp(symbol)
+            if ltp < partial_target:
+                continue
+
+            sell_qty = qty // 2
+            if sell_qty <= 0:
+                continue
+
+            logger.info(
+                "PARTIAL PROFIT: %s LTP=₹%.2f target=₹%.2f — selling %d/%d",
+                symbol, ltp, partial_target, sell_qty, qty,
+            )
+
+            order_id = _kite.place_order(
+                symbol=symbol,
+                exchange=trade.get("exchange", "NSE"),
+                action="SELL",
+                quantity=sell_qty,
+                order_type="MARKET",
+                price=None,
+                trade_type=trade.get("trade_type", "intraday"),
+            )
+            fill_price = _wait_for_fill(order_id)
+            if fill_price is None:
+                logger.warning("Partial profit order for %s not filled", symbol)
+                continue
+
+            gross_partial  = (fill_price - entry_price) * sell_qty
+            charges_partial = _trade_charges(entry_price, fill_price, sell_qty)
+            net_partial    = round(gross_partial - charges_partial, 2)
+            remaining_qty  = qty - sell_qty
+
+            # Mark as partially booked IMMEDIATELY after the sell fills — before attempting
+            # the breakeven SL. This prevents a double-sell if the SL placement below fails
+            # and the next cycle re-enters this code path seeing partial_booked=0.
+            journal.mark_partial_booked(kite_order_id, remaining_qty)
+            risk_manager.record_trade_pnl(net_partial)
+
+            # Cancel old SL, place new breakeven SL on remaining shares
+            if kite_sl_order_id:
+                try:
+                    _kite.cancel_order(kite_sl_order_id)
+                except Exception:
+                    pass
+
+            be_sl = round(entry_price * 1.001, 2)
+            new_sl_order_id = ""
+            try:
+                new_sl_order_id = _kite.place_sl_order(
+                    symbol=symbol,
+                    exchange=trade.get("exchange", "NSE"),
+                    action="SELL",
+                    quantity=remaining_qty,
+                    trigger_price=be_sl,
+                    trade_type=trade.get("trade_type", "intraday"),
+                )
+            except Exception as exc:
+                logger.critical(
+                    "Breakeven SL FAILED for %s after partial sell — position unprotected: %s",
+                    symbol, exc,
+                )
+                current_pnl = risk_manager.get_today_pnl()
+                alerts.send_alert(
+                    f"Breakeven SL failed: {symbol}",
+                    f"Sold {sell_qty} shares, partial P&L recorded, but breakeven SL failed. "
+                    f"Manual SL required for remaining {remaining_qty} shares.",
+                    severity="CRITICAL",
+                    pnl_today=current_pnl.get("realized_pnl"),
+                )
+                continue  # partial_booked is already set — no double-sell risk
+
+            journal.update_trailing_sl(kite_order_id, be_sl, new_sl_order_id)
+            today_pnl = risk_manager.get_today_pnl()
+            alerts.send_alert(
+                f"Partial profit: {symbol}",
+                (
+                    f"Sold {sell_qty} @ ₹{fill_price:.2f} | "
+                    f"P&L {_pnl_str(gross_partial, charges_partial)} | "
+                    f"SL → breakeven ₹{be_sl:.2f} | {remaining_qty} shares remaining"
+                ),
+                severity="INFO",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+
+        except Exception as exc:
+            logger.error("Partial profit check failed for %s: %s", symbol, exc)
+
+
+def _mechanical_sell(trade: dict, ltp: float, reason: str, today_pnl: dict) -> None:
+    """
+    Execute a rule-triggered exit for an open trade.
+    Cancels the standing SL-M order, places a market SELL, journals the outcome.
+    """
+    symbol        = trade["symbol"]
+    qty           = int(trade.get("quantity") or 0)
+    exchange      = trade.get("exchange", "NSE")
+    trade_type    = trade.get("trade_type", "intraday")
+    kite_order_id = trade.get("kite_order_id", "")
+    kite_sl_id    = trade.get("kite_sl_order_id", "")
+    entry_price   = float(trade.get("entry_price") or 0)
+
+    try:
+        # Cancel standing SL-M first so it doesn't race with our market sell
+        if kite_sl_id:
+            try:
+                _kite.cancel_order(kite_sl_id)
+            except Exception as exc:
+                logger.warning("Could not cancel SL order for %s: %s", symbol, exc)
+
+        order_id = _kite.place_order(
+            symbol=symbol, exchange=exchange, action="SELL",
+            quantity=qty, order_type="MARKET", price=None, trade_type=trade_type,
+        )
+        fill_price = _wait_for_fill(order_id)
+        if fill_price is None:
+            logger.error("Mechanical sell for %s did not fill — position still open", symbol)
+            return
+
+        gross_pnl = (fill_price - entry_price) * qty
+        charges   = _trade_charges(entry_price, fill_price, qty)
+        net_pnl   = round(gross_pnl - charges, 2)
+        journal.update_outcome(kite_order_id, fill_price, net_pnl)
+        risk_manager.record_trade_pnl(net_pnl)
+
+        updated_pnl = risk_manager.get_today_pnl()
+        tag = reason.split(":")[0]   # e.g. "Target hit" or "Time stop"
+        alerts.send_alert(
+            f"Exit [{tag}]: {symbol}",
+            f"{reason}\nExit ₹{fill_price:.2f} | P&L {_pnl_str(gross_pnl, charges)}",
+            severity="INFO",
+            pnl_today=updated_pnl.get("realized_pnl"),
+        )
+        logger.info("Mechanical exit %s | fill ₹%.2f | P&L %s | %s",
+                    symbol, fill_price, _pnl_str(gross_pnl, charges), reason)
+
+    except Exception as exc:
+        logger.error("Mechanical sell failed for %s: %s", symbol, exc)
+        alerts.send_alert(
+            f"Mechanical exit FAILED: {symbol}",
+            f"Reason: {reason}\nError: {exc}\nPosition may still be open — check manually.",
+            severity="CRITICAL",
+            pnl_today=today_pnl.get("realized_pnl"),
+        )
+
+
+def _check_mechanical_exits(
+    today_pnl: dict,
+    india_vix: Optional[dict],
+    sector_perf: Optional[dict],
+) -> None:
+    """
+    Replaces the Claude hold/exit loop with four deterministic rules.
+    Called once per cycle BEFORE the entry scan.
+
+    Rule 1 — Target hit:      LTP >= scanner's target price → sell
+    Rule 2 — Time stop:       position flat (±0.3%) after 60 min → sell dead money
+    Rule 3 — Sector collapse: sector down >2.5% today AND trade underwater → sell
+    Rule 4 — VIX spike:       VIX > 22 → move all SLs to breakeven (no forced exit)
+
+    Also fires the unrealised loss warning (was previously in the Claude loop).
+    """
+    open_trades = journal.get_open_trades()
+    if not open_trades:
+        return
+
+    vix_level   = india_vix.get("level") if india_vix else None
+    vix_spiked  = vix_level is not None and vix_level > 22
+    now_ist     = datetime.now(IST)
+
+    for trade in open_trades:
+        symbol        = trade["symbol"]
+        entry_price   = float(trade.get("entry_price") or 0)
+        qty           = int(trade.get("quantity") or 0)
+        target        = float(trade.get("target") or 0)
+        kite_order_id = trade.get("kite_order_id", "")
+        timestamp_str = trade.get("timestamp", "")
+
+        if qty <= 0 or entry_price <= 0:
+            continue
+
+        # Fetch LTP
+        ltp = 0.0
+        try:
+            quote = _kite.get_quote(symbol)
+            ltp = float(quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0)
+        except Exception:
+            ltp = market_data.get_ltp(symbol)
+        if ltp <= 0:
+            continue
+
+        unrealised_pct = (ltp - entry_price) / entry_price
+
+        # Unrealised loss warning (>1.5%) — fires once per trade, not every cycle
+        if unrealised_pct < -0.015 and kite_order_id not in _unrealised_loss_alerted:
+            _unrealised_loss_alerted.add(kite_order_id)
+            position_value = qty * entry_price
+            alerts.send_alert(
+                "Unrealised loss warning",
+                f"{symbol}: unrealised P&L ₹{unrealised_pct*position_value:+.2f} "
+                f"({unrealised_pct*100:.1f}%)",
+                severity="WARNING",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+
+        exit_reason: Optional[str] = None
+
+        # --- Rule 1: Target hit ---
+        if target > 0 and ltp >= target:
+            exit_reason = f"Target hit: LTP ₹{ltp:.2f} ≥ target ₹{target:.2f}"
+
+        # --- Rule 2: Time stop — flat after TIME_STOP_MINUTES ---
+        if not exit_reason and timestamp_str:
+            try:
+                entry_dt = datetime.fromisoformat(timestamp_str)
+                if entry_dt.tzinfo is None:
+                    entry_dt = entry_dt.replace(tzinfo=IST)
+                minutes_held = (now_ist - entry_dt).total_seconds() / 60
+                if (minutes_held >= config.TIME_STOP_MINUTES
+                        and abs(unrealised_pct) < config.TIME_STOP_FLAT_THRESHOLD):
+                    exit_reason = (
+                        f"Time stop: {minutes_held:.0f} min held, "
+                        f"flat at {unrealised_pct*100:+.2f}%"
+                    )
+            except Exception as exc:
+                logger.warning("Time stop calc failed for %s: %s", symbol, exc)
+
+        # --- Rule 3: Sector collapse — sector down >2.5% AND trade underwater ---
+        if not exit_reason and sector_perf and unrealised_pct < 0:
+            sector   = config.SECTOR_MAP.get(symbol)
+            perf_key = config.SECTOR_TO_PERF_KEY.get(sector, "") if sector else ""
+            if perf_key:
+                s_data = sector_perf.get(perf_key, {})
+                chg    = s_data.get("change_pct", 0)
+                if chg < -(config.SECTOR_COLLAPSE_PCT * 100):
+                    exit_reason = (
+                        f"Sector collapse: {perf_key} down {chg:.1f}% today "
+                        f"and trade is {unrealised_pct*100:.1f}% underwater"
+                    )
+
+        if exit_reason:
+            _mechanical_sell(trade, ltp, exit_reason, today_pnl)
+            # Refresh P&L after exit so next iteration has accurate state
+            today_pnl = risk_manager.get_today_pnl()
+            continue
+
+        # --- Rule 4: VIX spike → move SL to breakeven (protect without exiting) ---
+        if vix_spiked and unrealised_pct > 0.001:   # only move to BE if we're in profit
+            current_sl  = float(trade.get("current_sl_price") or trade.get("stop_loss") or 0)
+            breakeven_sl = round(entry_price * 1.001, 2)
+            if current_sl < breakeven_sl:
+                kite_sl_id = trade.get("kite_sl_order_id", "")
+                try:
+                    if kite_sl_id:
+                        _kite.cancel_order(kite_sl_id)
+                    new_sl_id = _kite.place_sl_order(
+                        symbol=symbol,
+                        exchange=trade.get("exchange", "NSE"),
+                        action="SELL", quantity=qty,
+                        trigger_price=breakeven_sl,
+                        trade_type=trade.get("trade_type", "intraday"),
+                    )
+                    journal.update_trailing_sl(kite_order_id, breakeven_sl, new_sl_id)
+                    logger.info(
+                        "VIX spike (%.1f): %s SL moved to breakeven ₹%.2f",
+                        vix_level, symbol, breakeven_sl,
+                    )
+                except Exception as exc:
+                    logger.warning("VIX breakeven SL failed for %s: %s", symbol, exc)
+
+
+def _compute_dynamic_profit_target(
+    capital: float,
+    india_vix: Optional[dict],
+    nifty_trend: str,
+) -> float:
+    """
+    Compute today's profit target dynamically from live session context.
+
+    Base = DAILY_PROFIT_TARGET_PCT (3%). Adjustments (in percentage points):
+      Win rate ≥ 70% (≥3 trades)  → +2.0%    Win rate < 40%   → -1.5%
+      Win rate ≥ 60% (≥3 trades)  → +1.0%    Win rate < 50%   → -0.5%
+      3+ consecutive losses        → -2.0%    2 consec. losses → -1.0%
+      VIX < 14                     → +0.5%    VIX 18–20        → -0.5%
+      VIX ≥ 20                     → -1.0%
+      After 1:30pm                 → -0.5%    After noon       → -0.25%
+      Nifty bullish                → +0.25%   Nifty bearish    → -0.25%
+    Clamped to [1.5%, 6%] of capital.
+    """
+    # DRY_RUN guard — never use INITIAL_CAPITAL (₹1L fallback) in paper mode
+    if config.DRY_RUN and capital < config.DRY_RUN_CAPITAL * 0.5:
+        logger.warning(
+            "Dynamic target: capital ₹%.0f looks wrong in DRY_RUN — forcing DRY_RUN_CAPITAL ₹%.0f",
+            capital, config.DRY_RUN_CAPITAL,
+        )
+        capital = config.DRY_RUN_CAPITAL
+
+    base_pct = config.DAILY_PROFIT_TARGET_PCT
+    adjustment = 0.0
+    factors: list[str] = []
+
+    # Win rate today (require ≥5 completed trades — small samples are noise)
+    summary = journal.get_daily_summary()
+    total = summary.get("total", 0)
+    wins  = summary.get("wins", 0)
+    if total >= 5:
+        win_rate = wins / total
+        if win_rate >= 0.70:
+            adjustment += 0.020
+            factors.append(f"win_rate={win_rate:.0%} → +2.0%")
+        elif win_rate >= 0.60:
+            adjustment += 0.010
+            factors.append(f"win_rate={win_rate:.0%} → +1.0%")
+        elif win_rate < 0.40:
+            adjustment -= 0.010
+            factors.append(f"win_rate={win_rate:.0%} → -1.0%")
+        elif win_rate < 0.50:
+            adjustment -= 0.005
+            factors.append(f"win_rate={win_rate:.0%} → -0.5%")
+
+    # Consecutive loss streak — today's trades only (no carryover from yesterday)
+    today_trades = journal.get_trades_by_date()
+    closed = [t for t in reversed(today_trades) if t.get("outcome_pnl") is not None]
+    streak = 0
+    for t in closed:
+        if (t.get("outcome_pnl") or 0) < 0:
+            streak += 1
+        else:
+            break
+    if streak >= 4:
+        adjustment -= 0.015
+        factors.append(f"streak={streak} losses → -1.5%")
+    elif streak == 3:
+        adjustment -= 0.010
+        factors.append(f"streak={streak} losses → -1.0%")
+    elif streak == 2:
+        adjustment -= 0.005
+        factors.append(f"streak={streak} losses → -0.5%")
+
+    # India VIX
+    vix_level = india_vix.get("level") if india_vix else None
+    if vix_level is not None:
+        if vix_level < 14:
+            adjustment += 0.005
+            factors.append(f"VIX={vix_level:.1f} → +0.5%")
+        elif vix_level >= 20:
+            adjustment -= 0.010
+            factors.append(f"VIX={vix_level:.1f} → -1.0%")
+        elif vix_level >= 18:
+            adjustment -= 0.005
+            factors.append(f"VIX={vix_level:.1f} → -0.5%")
+
+    # Time of day
+    now_ist = datetime.now(IST)
+    time_decimal = now_ist.hour + now_ist.minute / 60
+    if time_decimal >= 13.5:
+        adjustment -= 0.005
+        factors.append("after 1:30pm → -0.5%")
+    elif time_decimal >= 12.0:
+        adjustment -= 0.0025
+        factors.append("after noon → -0.25%")
+
+    # Nifty trend
+    if nifty_trend == "bullish":
+        adjustment += 0.0025
+        factors.append("Nifty bullish → +0.25%")
+    elif nifty_trend == "bearish":
+        adjustment -= 0.0025
+        factors.append("Nifty bearish → -0.25%")
+
+    target_pct = max(0.015, min(0.06, base_pct + adjustment))
+    target_amt = capital * target_pct
+
+    logger.info(
+        "Dynamic profit target: %.1f%% (₹%.2f) | base=%.1f%% adj=%+.2f%% | %s",
+        target_pct * 100, target_amt, base_pct * 100, adjustment * 100,
+        " | ".join(factors) if factors else "no adjustments",
+    )
+    return target_amt
+
+
+def _job_agent_cycle() -> None:
+    """
+    Main agent cycle — runs every 5 min during market hours.
+    New entry scans are cut off at 1:30pm to avoid choppy midday price action.
+    Open positions are managed by mechanical rules until 14:59.
+    """
+    now_ist = datetime.now(IST)
+
+    # Check market holiday first (covers weekends + all NSE holidays)
+    if not market_data.is_market_open_today():
+        logger.info("Market holiday today — skipping cycle")
+        return
+
+    market_open = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
+    # Stop at 14:59 so the 15:00 squareoff job never races with an active cycle
+    market_close = now_ist.replace(hour=14, minute=59, second=0, microsecond=0)
+    if not (market_open <= now_ist <= market_close):
+        logger.debug("Outside market hours (%s) — skipping cycle", now_ist.strftime("%H:%M"))
+        return
+
+    # Skip 9:15–9:30 opening — wide spreads, fake breakouts, thin orderbook
+    open_noise_end = now_ist.replace(hour=9, minute=30, second=0, microsecond=0)
+    if now_ist < open_noise_end:
+        logger.info("Skipping volatile open period (9:15–9:30)")
+        return
+
+    # New entries allowed until 2:00pm — captures afternoon momentum window
+    entry_cutoff = now_ist.replace(hour=14, minute=0, second=0, microsecond=0)
+    new_entries_allowed = now_ist <= entry_cutoff
+
+    # Respect Telegram PAUSE command
+    if alerts.is_paused():
+        logger.info("Bot is PAUSED via Telegram command — skipping cycle (send /resume to continue)")
+        return
+
+    logger.info("Agent cycle start: %s", now_ist.strftime("%H:%M IST"))
+    _save_bot_state(last_cycle_ist=now_ist.isoformat())
+
+    # Detect any SL-M triggers that fired since the last cycle
+    _reconcile_sl_fills()
+
+    # Trail stops and check partial profit targets for open positions
+    _update_trailing_stops()
+    _check_partial_profit()
+
+    # Flush any pending alert retries
+    alerts.flush_retry_queue()
+
+    try:
+        # 1. Fetch portfolio state and macro context.
+        #    In DRY_RUN, a Kite MCP outage is non-fatal: portfolio is synthesised from the
+        #    journal, capital falls back to INITIAL_CAPITAL, and quotes use yfinance LTP.
+        try:
+            portfolio = _kite.get_portfolio()
+            capital = risk_manager.compute_current_capital(_kite)
+        except KiteConnectionError as exc:
+            if not config.DRY_RUN:
+                raise  # live mode: surface the error as before
+            logger.warning("Kite MCP unavailable (DRY_RUN) — using journal portfolio + DRY_RUN_CAPITAL: %s", exc)
+            portfolio = {"net": [], "day": []}
+            capital = config.DRY_RUN_CAPITAL
+        limits = risk_manager.compute_daily_limits(capital)
+
+        nifty_trend = market_data.get_nifty_trend()
+        india_vix = market_data.get_india_vix()
+        sector_perf = market_data.get_sector_performance()
+        today_pnl = risk_manager.get_today_pnl()
+        recent_trades = journal.get_recent_trades(5)
+
+        # 2. In DRY_RUN: simulate SL triggers against live prices before evaluating positions
+        if config.DRY_RUN:
+            _check_dry_run_sl_triggers(today_pnl)
+            today_pnl = risk_manager.get_today_pnl()  # refresh after any simulated exits
+
+        # 3. Check daily loss limit
+        if not risk_manager.check_limits(capital):
+            logger.warning("Daily loss limit hit — halting trading, closing all positions")
+            alerts.send_alert(
+                "Daily loss limit hit",
+                f"Realized P&L: ₹{today_pnl.get('realized_pnl', 0):+.2f} — all positions will be closed",
+                severity="CRITICAL",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+            if config.DRY_RUN:
+                _dry_run_squareoff_all()
+            else:
+                risk_manager.auto_squareoff_all(_kite)
+            return
+
+        # 4. Gate: F&O expiry day — no new entries, options pinning makes signals unreliable
+        if market_data.is_fo_expiry_day():
+            logger.info("F&O expiry day — blocking new entries, managing open positions only")
+            new_entries_allowed = False
+
+        # 4b. Gate: VIX ≥ 25 — extreme fear, hard block regardless of Claude's view
+        vix_level_now = india_vix.get("level") if india_vix else None
+        if vix_level_now is not None and vix_level_now >= 25:
+            logger.info("VIX %.1f >= 25 — extreme fear, blocking new entries", vix_level_now)
+            new_entries_allowed = False
+
+        # 5. Gate: daily profit target — dynamic, uses realized + unrealised combined
+        global _profit_target_alerted
+        profit_target  = _compute_dynamic_profit_target(capital, india_vix, nifty_trend)
+        realized_pnl   = today_pnl.get("realized_pnl", 0)
+        unrealized_pnl = today_pnl.get("unrealized_pnl", 0)
+        combined_pnl   = realized_pnl + unrealized_pnl
+        if combined_pnl >= profit_target:
+            new_entries_allowed = False
+            if not _profit_target_alerted:
+                _profit_target_alerted = True
+                target_pct = profit_target / capital * 100 if capital else 0
+                alerts.send_alert(
+                    "Daily profit target reached",
+                    f"P&L ₹{combined_pnl:+.2f} (realized ₹{realized_pnl:+.2f} + "
+                    f"unrealized ₹{unrealized_pnl:+.2f}) ≥ dynamic target ₹{profit_target:.2f} "
+                    f"({target_pct:.1f}%) — protecting gains, no new entries today",
+                    severity="INFO",
+                    pnl_today=realized_pnl,
+                )
+                logger.info("Profit target hit (₹%.2f combined, dynamic target ₹%.2f) — new entries blocked",
+                            combined_pnl, profit_target)
+        else:
+            # Dynamic target may rise mid-session (better win rate) or unrealized gains
+            # may retrace — reset the flag so the alert fires again if target is re-hit.
+            if _profit_target_alerted:
+                _profit_target_alerted = False
+                logger.info(
+                    "P&L ₹%.2f fell back below dynamic target ₹%.2f — entries re-enabled",
+                    combined_pnl, profit_target,
+                )
+
+        # 6. Build position list for unrealised P&L tracking and agent context
+        if config.DRY_RUN:
+            open_positions    = _get_dry_run_open_positions()
+            positions         = open_positions
+            portfolio_for_agent = {"net": open_positions, "day": []}
+        else:
+            positions         = portfolio.get("net", [])
+            open_positions    = [p for p in positions if p.get("quantity", 0) != 0]
+            portfolio_for_agent = portfolio
+
+        unrealized = sum(float(p.get("pnl", 0)) for p in open_positions)
+        risk_manager.update_unrealized_pnl(unrealized)
+
+        # 7. Mechanical exit rules — replaces Claude hold/exit loop
+        #    Target hit / Time stop / Sector collapse / VIX breakeven
+        _check_mechanical_exits(today_pnl, india_vix, sector_perf)
+        today_pnl = risk_manager.get_today_pnl()   # refresh after any exits
+
+        if not new_entries_allowed:
+            logger.info("New entries blocked — managing open positions only")
+            return
+
+        open_count = len([p for p in positions if p.get("quantity", 0) != 0])
+        abs_ceiling = config.HARD_LIMITS["max_open_positions_max"]
+        if open_count >= abs_ceiling:
+            logger.info("Absolute position ceiling reached (%d/%d) — skipping scan", open_count, abs_ceiling)
+            return
+
+        market_data.set_vix_level(india_vix.get("level") if india_vix else None)
+        candidates = market_data.scan_universe(config.STOCK_UNIVERSE)
+        if not candidates:
+            logger.info("No candidates passed scan filter this cycle")
+            return
+
+        # Fill all free position slots this cycle — one Claude call per slot.
+        # This prevents missing good setups just because two stocks qualified simultaneously.
+        # Beyond max_open_positions, only a high-confidence signal (≥ HIGH_CONFIDENCE_OVERRIDE_THRESHOLD)
+        # can open an extra position, up to the absolute ceiling.
+        remaining_candidates = list(candidates)
+        normal_max = config.AGENT_RISK_PARAMS["max_open_positions"]
+        free_slots = abs_ceiling - open_count  # allow Claude to be called for all possible slots
+
+        for _slot in range(max(1, free_slots)):
+            if not remaining_candidates:
+                break
+            current_open = len(journal.get_open_trades())
+            if current_open >= abs_ceiling:
+                break
+            today_pnl = risk_manager.get_today_pnl()
+            combined = today_pnl.get("realized_pnl", 0) + today_pnl.get("unrealized_pnl", 0)
+            if combined >= profit_target:
+                logger.info("Profit target hit mid-cycle (₹%.2f) — stopping entry loop", profit_target)
+                break
+            if config.DRY_RUN:
+                portfolio_for_agent = {"net": _get_dry_run_open_positions(), "day": []}
+
+            try:
+                entry_decision = agent.decide_new_entry(
+                    candidates=remaining_candidates,
+                    portfolio=portfolio_for_agent,
+                    limits=limits,
+                    nifty_trend=nifty_trend,
+                    today_pnl=today_pnl,
+                    recent_trades=recent_trades,
+                    india_vix=india_vix,
+                    sector_perf=sector_perf,
+                )
+                action = entry_decision.get("action", "none").lower()
+                if action != "buy":
+                    break  # Claude sees no good setup — stop filling slots
+                chosen_symbol = entry_decision.get("symbol", "")
+                chosen_candidate = next(
+                    (c for c in remaining_candidates if c["symbol"] == chosen_symbol), None
+                )
+                if chosen_candidate is None:
+                    logger.warning(
+                        "Claude chose '%s' which is not in scan results — ignoring (hallucination guard)",
+                        chosen_symbol,
+                    )
+                    break
+
+                # High-confidence override: beyond normal_max, only execute if confidence
+                # clears the override threshold — prevents marginal 5th/6th positions.
+                confidence = float(entry_decision.get("confidence", 0))
+                current_open = len(journal.get_open_trades())
+                if current_open >= normal_max:
+                    if confidence < config.HIGH_CONFIDENCE_OVERRIDE_THRESHOLD:
+                        logger.info(
+                            "At normal max positions (%d) — confidence %.2f < %.2f threshold, skipping %s",
+                            current_open, confidence, config.HIGH_CONFIDENCE_OVERRIDE_THRESHOLD, chosen_symbol,
+                        )
+                        break
+                    logger.info(
+                        "HIGH-CONFIDENCE OVERRIDE: %d open positions, confidence %.2f ≥ %.2f — allowing extra entry on %s",
+                        current_open, confidence, config.HIGH_CONFIDENCE_OVERRIDE_THRESHOLD, chosen_symbol,
+                    )
+
+                _execute_decision(entry_decision, limits, today_pnl, candidate=chosen_candidate)
+                # Remove chosen symbol so next iteration picks a different one
+                remaining_candidates = [c for c in remaining_candidates if c["symbol"] != chosen_symbol]
+            except Exception as exc:
+                logger.error("Claude entry decision failed: %s", exc)
+                alerts.send_alert(
+                    "Claude API failure",
+                    f"Entry slot {_slot + 1} skipped: {exc}",
+                    severity="WARNING",
+                    pnl_today=today_pnl.get("realized_pnl"),
+                )
+                break
+
+    except KiteConnectionError as exc:
+        logger.critical("Kite MCP connection failed: %s", exc)
+        alerts.send_alert(
+            "Kite MCP connection failed",
+            str(exc),
+            severity="CRITICAL",
+        )
+    except Exception as exc:
+        tb = traceback.format_exc()
+        logger.critical("Unhandled exception in agent cycle: %s\n%s", exc, tb)
+        alerts.send_alert(
+            "Bot cycle crash",
+            f"{type(exc).__name__}: {exc}\n{tb[-300:]}",
+            severity="CRITICAL",
+        )
+
+
+def _execute_decision(
+    decision: dict,
+    limits: dict,
+    today_pnl: dict,
+    candidate: Optional[dict] = None,
+) -> None:
+    """
+    Execute a validated Claude decision: place orders, update journal, apply risk params.
+    `candidate` is the scanner's signal snapshot for this symbol — stored for bandit learning.
+    """
+    action = decision.get("action", "none").lower()
+
+    # Apply risk param changes if Claude requested them
+    param_changes = decision.get("risk_param_changes")
+    if param_changes and isinstance(param_changes, dict):
+        # Snapshot BEFORE applying so the alert shows the true delta
+        old_vals = {k: config.AGENT_RISK_PARAMS[k] for k in param_changes if k in config.AGENT_RISK_PARAMS}
+        applied = risk_manager.apply_risk_param_changes(param_changes)
+        if applied:
+            alerts.send_alert(
+                "Risk params changed by Claude",
+                f"Old: {old_vals} → New: {applied}\nReason: {param_changes.get('reason', '')}",
+                severity="WARNING",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+
+    if action in ("none", "hold"):
+        logger.info("Decision: %s — no order placed", action)
+        return
+
+    if action == "halt":
+        logger.warning("Claude returned HALT — stopping trading today")
+        risk_manager._halt_today()
+        if config.DRY_RUN:
+            _dry_run_squareoff_all()
+        else:
+            risk_manager.auto_squareoff_all(_kite)
+        alerts.send_alert(
+            "Claude requested trading halt",
+            decision.get("reasoning", ""),
+            severity="CRITICAL",
+            pnl_today=today_pnl.get("realized_pnl"),
+        )
+        return
+
+    if action in ("squareoff", "sell", "buy"):
+        symbol = decision.get("symbol", "")
+        exchange = decision.get("exchange", "NSE")
+        quantity = int(decision.get("quantity", 0))
+        order_type = decision.get("order_type", "MARKET")
+        price = decision.get("price")
+        stop_loss = decision.get("stop_loss")
+        trade_type = decision.get("trade_type", "intraday")
+        confidence = float(decision.get("confidence", 0))
+
+        if not symbol or quantity <= 0:
+            logger.warning("Invalid decision — missing symbol or quantity: %s", decision)
+            return
+
+        # --- Per-symbol daily entry cap ---
+        if action == "buy":
+            entries_today = _traded_symbols_today.get(symbol, 0)
+            if entries_today >= config.MAX_ENTRIES_PER_SYMBOL_PER_DAY:
+                logger.info(
+                    "Daily entry cap reached: %s already entered %d/%d times today",
+                    symbol, entries_today, config.MAX_ENTRIES_PER_SYMBOL_PER_DAY,
+                )
+                return
+
+        # --- Sector diversification gate: max one position per sector ---
+        if action == "buy":
+            symbol_sector = config.SECTOR_MAP.get(symbol)
+            if symbol_sector:
+                open_sectors = {
+                    config.SECTOR_MAP.get(t["symbol"])
+                    for t in journal.get_open_trades()
+                    if config.SECTOR_MAP.get(t["symbol"])
+                }
+                if symbol_sector in open_sectors:
+                    logger.info(
+                        "Sector gate: already holding a %s stock — skipping %s",
+                        symbol_sector, symbol,
+                    )
+                    return
+
+        # --- Confidence gate: skip low-conviction BUY orders ---
+        if action == "buy" and confidence < config.MIN_ENTRY_CONFIDENCE:
+            logger.info(
+                "Low-confidence BUY skipped: %s confidence=%.2f (min %.2f)",
+                symbol, confidence, config.MIN_ENTRY_CONFIDENCE,
+            )
+            return
+
+        # --- Risk-based position sizing for BUY orders ---
+        if action == "buy":
+            price_est = float(price or 0)
+            if price_est <= 0:
+                try:
+                    quote = _kite.get_quote(symbol)
+                    price_est = float(
+                        quote.get(f"NSE:{symbol}", {}).get("last_price", 0) or 0
+                    )
+                except Exception:
+                    price_est = market_data.get_ltp(symbol)
+
+            if price_est > 0:
+                sl_price = float(stop_loss or 0)
+                if sl_price > 0 and price_est > sl_price:
+                    # Risk per_trade_stop_loss_pct of capital per trade, sized by stop distance
+                    risk_amount = limits["current_capital"] * config.AGENT_RISK_PARAMS["per_trade_stop_loss_pct"]
+                    risk_per_share = price_est - sl_price
+                    qty_by_risk = int(risk_amount / risk_per_share)
+                    qty_by_capital = int(limits["max_position_size"] // price_est)
+                    quantity = max(1, min(qty_by_risk, qty_by_capital, quantity))
+                    logger.info(
+                        "Risk sizing: %s price=₹%.2f sl=₹%.2f risk/share=₹%.2f → qty=%d",
+                        symbol, price_est, sl_price, risk_per_share, quantity,
+                    )
+                else:
+                    # Fallback: cap by max position size
+                    max_qty = int(limits["max_position_size"] // price_est)
+                    quantity = min(quantity, max_qty)
+
+            if quantity <= 0:
+                logger.warning("Position too small after sizing for %s — skipping", symbol)
+                return
+
+        kite_action = "BUY" if action == "buy" else "SELL"
+
+        try:
+            order_id = _kite.place_order(
+                symbol=symbol,
+                exchange=exchange,
+                action=kite_action,
+                quantity=quantity,
+                order_type=order_type,
+                price=price if order_type == "LIMIT" else None,
+                trade_type=trade_type,
+            )
+        except KiteConnectionError as exc:
+            logger.error("Order placement failed for %s: %s", symbol, exc)
+            alerts.send_alert(
+                "Order placement failed",
+                f"{symbol} {kite_action} x{quantity}: {exc}",
+                severity="CRITICAL",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+            return
+
+        # --- Verify the order actually filled ---
+        fill_price = _wait_for_fill(order_id)
+        if fill_price is None:
+            # Rejected or timed out — do not journal, send alert
+            alerts.send_alert(
+                f"Order rejected/unconfirmed: {kite_action} {symbol}",
+                f"order_id={order_id} qty={quantity} — not journaled",
+                severity="WARNING",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+            return
+
+        # --- BUY path: place SL, journal entry ---
+        if action == "buy":
+            sl_order_id = ""
+            if stop_loss:
+                try:
+                    sl_order_id = _kite.place_sl_order(
+                        symbol=symbol,
+                        exchange=exchange,
+                        action="SELL",
+                        quantity=quantity,
+                        trigger_price=round(float(stop_loss), 2),
+                        trade_type=trade_type,
+                    )
+                except KiteConnectionError as exc:
+                    logger.critical(
+                        "SL order FAILED for %s — closing position immediately: %s", symbol, exc
+                    )
+                    alerts.send_alert(
+                        "SL order failed — position closed",
+                        f"{symbol}: SL placement failed ({exc}). Closing position.",
+                        severity="CRITICAL",
+                        pnl_today=today_pnl.get("realized_pnl"),
+                    )
+                    try:
+                        _kite.place_order(
+                            symbol=symbol, exchange=exchange, action="SELL",
+                            quantity=quantity, order_type="MARKET",
+                            price=None, trade_type=trade_type,
+                        )
+                    except Exception as close_exc:
+                        logger.critical("Emergency close also failed: %s", close_exc)
+                    return
+
+            trade_record = {
+                **decision,
+                "price": fill_price,   # use actual fill price, not Claude's estimate
+                "kite_order_id": order_id,
+                "kite_sl_order_id": sl_order_id,
+            }
+            journal.log_trade(trade_record)
+            # Store scanner signals for bandit weight learning
+            if candidate:
+                signals_snapshot = {
+                    "bb":          bool(candidate.get("bb_signal", False)),
+                    "stoch_cross": bool(candidate.get("stoch_signal", False)),
+                    "stoch_k":     float(candidate.get("stoch_k", 50)),
+                    "rsi":         float(candidate.get("rsi", 50)),
+                    "vol_ratio":   float(candidate.get("volume_ratio", 1.0)),
+                    "macd_bull":   candidate.get("macd_cross") == "bullish",
+                    "vwap":        float(candidate.get("vwap") or 0),
+                    "close":       float(candidate.get("close", 0)),
+                    "ema_bull":    candidate.get("ema_trend") == "bullish",
+                    "daily_bull":  candidate.get("daily_trend") == "bullish",
+                    "score":       float(candidate.get("score", 0)),
+                }
+                journal.log_entry_signals(order_id, signals_snapshot)
+            _traded_symbols_today[symbol] = _traded_symbols_today.get(symbol, 0) + 1
+            est_charges = _trade_charges(fill_price, fill_price, quantity)  # break-even estimate
+            alerts.send_alert(
+                f"Trade placed: BUY {symbol}",
+                (
+                    f"Qty: {quantity} | Fill: ₹{fill_price:.2f} | "
+                    f"SL: ₹{stop_loss} | Target: ₹{decision.get('target')} | "
+                    f"Est. charges: ₹{est_charges:.2f} | "
+                    f"{decision.get('reasoning', '')[:100]}"
+                ),
+                severity="INFO",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+
+        # --- SELL / SQUAREOFF path: record outcome ---
+        else:
+            # Find the matching open journal trade for this symbol
+            open_trades = journal.get_open_trades()
+            open_trade = next(
+                (t for t in open_trades if t["symbol"] == symbol), None
+            )
+            exit_pnl: Optional[float] = None
+            pnl_detail = ""
+            if open_trade:
+                entry_price = float(open_trade.get("entry_price") or 0)
+                orig_qty = int(open_trade.get("quantity", quantity))
+                is_long = open_trade.get("action", "buy").lower() == "buy"
+                gross_pnl = (
+                    (fill_price - entry_price) * orig_qty
+                    if is_long
+                    else (entry_price - fill_price) * orig_qty
+                )
+                charges  = _trade_charges(entry_price, fill_price, orig_qty)
+                exit_pnl = round(gross_pnl - charges, 2)
+                journal.update_outcome(open_trade["kite_order_id"], fill_price, exit_pnl)
+                risk_manager.record_trade_pnl(exit_pnl)
+                pnl_detail = f" | P&L {_pnl_str(gross_pnl, charges)}"
+                logger.info(
+                    "Exit recorded: %s | fill ₹%.2f | P&L %s",
+                    symbol, fill_price, _pnl_str(gross_pnl, charges),
+                )
+            else:
+                logger.warning("No open journal trade found for %s at exit", symbol)
+
+            alerts.send_alert(
+                f"Trade closed: SELL {symbol}",
+                f"Qty: {quantity} | Exit: ₹{fill_price:.2f}{pnl_detail}",
+                severity="INFO",
+                pnl_today=today_pnl.get("realized_pnl"),
+            )
+
+
+def _dry_run_squareoff_all() -> None:
+    """
+    DRY_RUN equivalent of auto_squareoff_all.
+    Closes all open journal positions at current live price (yfinance LTP).
+    """
+    open_positions = _get_dry_run_open_positions()
+    if not open_positions:
+        return
+    open_trades = {
+        t["symbol"]: t
+        for t in journal.get_open_trades()
+        if (t.get("kite_order_id", "") or "").startswith("DRYRUN_")
+    }
+    for pos in open_positions:
+        symbol = pos["tradingsymbol"]
+        ltp = float(pos.get("last_price") or pos.get("average_price") or 0)
+        entry_price = float(pos["average_price"])
+        qty = int(pos["quantity"])
+        gross_pnl = round((ltp - entry_price) * qty, 2)
+        charges   = _trade_charges(entry_price, ltp, qty)
+        net_pnl   = round(gross_pnl - charges, 2)
+        trade = open_trades.get(symbol)
+        if not trade:
+            continue
+        journal.update_outcome(trade["kite_order_id"], ltp, net_pnl)
+        risk_manager.record_trade_pnl(net_pnl)
+        logger.info("[DRY RUN] Squareoff: %s qty=%d @ ₹%.2f | P&L %s",
+                    symbol, qty, ltp, _pnl_str(gross_pnl, charges))
+        today_pnl = risk_manager.get_today_pnl()
+        alerts.send_alert(
+            f"[DRY RUN] Squareoff: {symbol}",
+            f"Qty {qty} | Exit ₹{ltp:.2f} | P&L {_pnl_str(gross_pnl, charges)}",
+            severity="INFO",
+            pnl_today=today_pnl.get("realized_pnl"),
+        )
+
+
+def _job_squareoff() -> None:
+    """3:00pm IST — close all intraday positions."""
+    if not market_data.is_market_open_today():
+        return
+    logger.info("3:00pm squareoff triggered")
+    try:
+        if config.DRY_RUN:
+            _dry_run_squareoff_all()
+        else:
+            risk_manager.auto_squareoff_all(_kite)
+    except Exception as exc:
+        logger.error("Squareoff job failed: %s", exc)
+
+
+def _job_daily_learning() -> None:
+    """4:00pm IST — post-market learning cycle."""
+    if not market_data.is_market_open_today():
+        return
+    logger.info("Post-market learning cycle triggered")
+    # Mark done BEFORE running so a second restart at exactly 4pm doesn't double-fire
+    _save_bot_state(learning_done=True)
+    try:
+        lessons = learning.run_daily_learning()
+        if lessons:
+            rules = lessons.get("rules_for_tomorrow", [])
+            summary = lessons.get("summary", "")
+            wins = lessons.get("wins", 0)
+            losses = lessons.get("losses", 0)
+            net_pnl = lessons.get("net_pnl", 0.0)
+            rules_text = "\n".join(f"• {r}" for r in rules) if rules else "None"
+            weight_changes = lessons.get("signal_weight_changes", {})
+            weight_text = ""
+            if weight_changes:
+                lines = [f"  {s}: {v['old']}→{v['new']} ({v['win_rate']}% win, n={v['n']})"
+                         for s, v in weight_changes.items()]
+                weight_text = "\n\nSignal weights updated:\n" + "\n".join(lines)
+            alerts.send_alert(
+                f"Daily Learning Complete — {wins}W/{losses}L",
+                f"{summary}\nNet P&L: ₹{net_pnl:+.2f}\n\nRules for tomorrow:\n{rules_text}{weight_text}",
+                severity="INFO",
+            )
+    except Exception as exc:
+        logger.error("Daily learning job failed: %s", exc)
+
+
+def _job_morning_briefing() -> None:
+    """9:00am IST — pre-market briefing: scan top candidates, VIX, Nifty trend."""
+    if not market_data.is_market_open_today():
+        return
+    try:
+        nifty_trend = market_data.get_nifty_trend()
+        vix_data = market_data.get_india_vix()
+        market_data.set_vix_level(vix_data.get("level") if vix_data else None)
+        candidates = market_data.scan_universe(config.STOCK_UNIVERSE)
+
+        vix_lvl = vix_data.get("level", "N/A") if vix_data else "N/A"
+        date_str = datetime.now(IST).strftime("%d %b %Y")
+
+        div = "─" * 30
+        nifty_icon = "📈" if nifty_trend == "bullish" else "📉" if nifty_trend == "bearish" else "➡️"
+        lines = [
+            f"🌅 <b>Morning Briefing — {date_str}</b>",
+            f"<code>{div}</code>",
+            f"{nifty_icon} Nifty: <b>{nifty_trend.upper()}</b>  |  VIX: <b>{vix_lvl}</b>",
+            f"<code>{div}</code>",
+        ]
+        if candidates:
+            lines.append("👀 <b>Top watchlist:</b>")
+            for c in candidates[:5]:
+                rsi_flag = "🔥" if c['rsi'] < 25 else ""
+                lines.append(
+                    f"  • <b>{c['symbol']}</b>  "
+                    f"RSI {c['rsi']:.0f}{rsi_flag}  "
+                    f"vol {c['volume_ratio']:.1f}x  "
+                    f"₹{c['close']:,.0f}  score {c['score']}"
+                )
+        else:
+            lines.append("No strong candidates in pre-market scan.")
+
+        alerts.send_daily_summary("\n".join(lines))
+        logger.info("Morning briefing sent — %d candidates", len(candidates))
+    except Exception as exc:
+        logger.error("Morning briefing failed: %s", exc)
+
+
+def _job_heartbeat() -> None:
+    """Every 10 min during market hours — alert if no cycle completed in 15+ min."""
+    if not market_data.is_market_open_today():
+        return
+    now_ist = datetime.now(IST)
+    active_start = now_ist.replace(hour=9, minute=30, second=0, microsecond=0)
+    active_end   = now_ist.replace(hour=15, minute=0, second=0, microsecond=0)
+    if not (active_start <= now_ist <= active_end):
+        return
+
+    state = _load_bot_state()
+    last_cycle = state.get("last_cycle_ist")
+    if not last_cycle:
+        return
+    try:
+        last_dt = datetime.fromisoformat(last_cycle)
+        if last_dt.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=IST)
+        elapsed_min = (now_ist - last_dt).total_seconds() / 60
+        if elapsed_min > 15:
+            alerts.send_alert(
+                "Heartbeat — Bot may be stuck",
+                f"No cycle completed in {elapsed_min:.0f} min. Last: {last_cycle[:16]}",
+                severity="CRITICAL",
+            )
+    except Exception as exc:
+        logger.error("Heartbeat check failed: %s", exc)
+
+
+def _job_daily_summary() -> None:
+    """3:30pm IST — generate and send daily summary."""
+    if not market_data.is_market_open_today():
+        return
+    try:
+        # Reconcile any positions closed by the 3pm squareoff job
+        # (auto_squareoff_all places orders but doesn't wait for fills)
+        time.sleep(30)  # give exchange 30s to confirm fills
+        _reconcile_sl_fills()
+
+        summary = journal.get_daily_summary()
+        today_pnl = risk_manager.get_today_pnl()
+
+        capital_end = risk_manager.compute_current_capital(_kite)
+        wins = summary.get("wins", 0)
+        losses = summary.get("losses", 0)
+        total = summary.get("total", 0)
+        realized = summary.get("realized_pnl", 0.0)
+        best = summary.get("best_trade")
+        worst = summary.get("worst_trade")
+        limit_hit = today_pnl.get("halted", False)
+        win_rate = f"{wins/total*100:.0f}%" if total > 0 else "—"
+        pnl_icon = "🟢" if realized >= 0 else "🔴"
+        div = "─" * 30
+
+        def _esc(s: str) -> str:
+            return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+        best_str = f"<b>{best['symbol']}</b> +₹{best['pnl']:,.2f}" if best else "—"
+        worst_str = f"<b>{worst['symbol']}</b> ₹{worst['pnl']:,.2f}" if worst else "—"
+
+        # Take only the first self-correction note, truncated — avoids giant/broken messages
+        raw_notes = summary.get("self_correction_notes", [])
+        notes_plain = raw_notes[0][:120] + "…" if raw_notes else "—"
+        notes_html = _esc(notes_plain)
+
+        plain = (
+            f"Daily Summary — {summary['date']}\n"
+            f"Capital: ₹{capital_end:,.2f} | P&L: ₹{realized:+.2f}\n"
+            f"Trades: {total} ({wins}W/{losses}L) Win rate: {win_rate}\n"
+            f"Best: {best['symbol'] if best else 'N/A'} | "
+            f"Worst: {worst['symbol'] if worst else 'N/A'}\n"
+            f"Limit hit: {'Yes' if limit_hit else 'No'} | Notes: {notes_plain}"
+        )
+
+        html = (
+            f"📅 <b>Daily Summary — {summary['date']}</b>\n"
+            f"<code>{div}</code>\n"
+            f"💼 Capital:  <b>₹{capital_end:,.2f}</b>\n"
+            f"{pnl_icon} P&amp;L:     <b>₹{realized:+,.2f}</b>\n"
+            f"<code>{div}</code>\n"
+            f"📈 Trades:   {total}  ({wins}W / {losses}L)  Win rate: <b>{win_rate}</b>\n"
+            f"🏆 Best:     {best_str}\n"
+            f"💀 Worst:    {worst_str}\n"
+            f"<code>{div}</code>\n"
+            + (f"🛑 <b>Daily loss limit hit</b>\n" if limit_hit else "")
+            + f"🧠 <i>{notes_html}</i>"
+        )
+
+        print(plain)
+        logger.info("Daily summary generated")
+        alerts.send_daily_summary(html)
+
+    except Exception as exc:
+        logger.error("Daily summary job failed: %s", exc)
+
+
+# ---------------------------------------------------------------------------
+# Graceful shutdown
+# ---------------------------------------------------------------------------
+
+def _handle_shutdown(signum, frame) -> None:
+    if config.DRY_RUN:
+        logger.info("Shutdown signal received — DRY RUN, positions preserved in journal")
+    else:
+        logger.info("Shutdown signal received — closing all intraday positions")
+        try:
+            risk_manager.auto_squareoff_all(_kite)
+        except Exception as exc:
+            logger.error("Shutdown squareoff failed: %s", exc)
+    if _scheduler and _scheduler.running:
+        _scheduler.shutdown(wait=False)
+    logger.info("Bot shut down cleanly")
+    sys.exit(0)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def _validate_startup() -> None:
+    """
+    Pre-flight checks. Exits immediately if critical config is missing.
+    Runs before Kite authentication so problems surface as early as possible.
+    """
+    import os
+
+    # 1. Anthropic API key — without this Claude cannot make any decisions
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        logger.critical("ANTHROPIC_API_KEY is not set. Add it to your .env file. Exiting.")
+        sys.exit(1)
+
+    # 2. Telegram token — optional, but warn clearly
+    if not os.environ.get("TELEGRAM_BOT_TOKEN"):
+        logger.warning("TELEGRAM_BOT_TOKEN not set — Telegram alerts will be silently disabled")
+
+    # 3. Verify Claude API is reachable with a tiny test call (cheap: max_tokens=1)
+    try:
+        from anthropic import Anthropic
+        _test_client = Anthropic()
+        _test_client.messages.create(
+            model=config.CLAUDE_ROUTINE_MODEL,
+            max_tokens=1,
+            messages=[{"role": "user", "content": "ping"}],
+        )
+        logger.info("Claude API reachable ✓ (model: %s)", config.CLAUDE_ROUTINE_MODEL)
+    except Exception as exc:
+        logger.critical("Claude API test failed: %s — check ANTHROPIC_API_KEY and network. Exiting.", exc)
+        sys.exit(1)
+
+    # 4. DRY_RUN banner — make the mode impossible to miss in the logs
+    separator = "=" * 65
+    if config.DRY_RUN:
+        logger.warning(separator)
+        logger.warning("  DRY RUN MODE  —  No real orders will be placed")
+        logger.warning("  All trades are simulated at live market prices")
+        logger.warning("  Set DRY_RUN = False in config.py to go live")
+        logger.warning(separator)
+    else:
+        logger.warning(separator)
+        logger.warning("  LIVE TRADING MODE  —  Real orders WILL be placed")
+        logger.warning("  Capital: fetched from Kite at runtime")
+        logger.warning("  Daily loss limit: %.0f%% of capital", config.AGENT_RISK_PARAMS["daily_loss_limit_pct"] * 100)
+        logger.warning(separator)
+
+
+def main() -> None:
+    global _kite, _scheduler
+
+    _setup_logging()
+    logger.info("Trading Bot starting up")
+    _validate_startup()
+
+    # Initialise DB tables
+    journal.init_db()
+    risk_manager.init_risk_db()
+
+    # Connect to Kite
+    _kite = KiteClient()
+
+    # Authenticate with Kite — send login URL first, wait for user, then proceed
+    logger.info("Checking Kite authentication...")
+    if _kite.is_authenticated():
+        logger.info("Kite already authenticated ✓")
+    else:
+        logger.info("Kite not authenticated — sending login URL and waiting")
+        authenticated = False
+        for attempt in range(1, 4):
+            logger.info("Kite login attempt %d/3", attempt)
+            success = _kite.login_and_wait(timeout_seconds=600)
+            if success:
+                authenticated = True
+                break
+            logger.warning("Login attempt %d failed — waiting 10s before retry", attempt)
+            time.sleep(10)
+        if not authenticated:
+            logger.critical("Kite authentication failed after 3 attempts — exiting")
+            alerts.send_alert("Kite login failed", "3 login attempts timed out", severity="CRITICAL")
+            sys.exit(1)
+        logger.info("Kite authenticated successfully ✓")
+
+    # Discover available MCP tools — logged at INFO so we can see what Kite exposes
+    _kite.list_available_tools()
+
+    # Apply parameter overrides saved by the Telegram agent in previous sessions
+    _load_runtime_overrides()
+
+    # Register Telegram agentic assistant (owner-only chat with tool access)
+    alerts.register_nlp_handler(telegram_agent.handle_message)
+
+    # Register Kite client with market_data and load instrument token cache
+    market_data.set_kite_client(_kite)
+    try:
+        _kite.load_instruments("NSE")
+    except Exception as exc:
+        logger.warning("Instrument token load failed — candles will use yfinance: %s", exc)
+
+    # Run startup recovery
+    try:
+        _run_recovery()
+    except Exception as exc:
+        tb = traceback.format_exc()
+        logger.critical("Recovery sequence crashed: %s\n%s", exc, tb)
+        alerts.send_alert(
+            "Bot startup crash",
+            f"{type(exc).__name__}: {exc}\n{tb[-300:]}",
+            severity="CRITICAL",
+        )
+
+    # Register signal handlers for graceful shutdown
+    signal.signal(signal.SIGINT, _handle_shutdown)
+    signal.signal(signal.SIGTERM, _handle_shutdown)
+
+    # Build scheduler — max_workers=1 ensures jobs never run concurrently,
+    # preventing race conditions like double-buy when catch-up + regular cycle overlap.
+    _scheduler = BlockingScheduler(
+        timezone="Asia/Kolkata",
+        executors={"default": APSThreadPoolExecutor(max_workers=1)},
+    )
+
+    # Morning briefing — 9:00am Mon–Fri (before market open)
+    _scheduler.add_job(
+        _job_morning_briefing,
+        CronTrigger(day_of_week="mon-fri", hour=9, minute=0, timezone="Asia/Kolkata"),
+        id="morning_briefing",
+        name="Morning Briefing",
+    )
+
+    # Morning reset — 9:10am Mon–Fri
+    _scheduler.add_job(
+        _job_morning_reset,
+        CronTrigger(day_of_week="mon-fri", hour=9, minute=10, timezone="Asia/Kolkata"),
+        id="morning_reset",
+        name="Morning Reset",
+    )
+
+    # Heartbeat — every 10 min Mon–Fri during market hours
+    _scheduler.add_job(
+        _job_heartbeat,
+        CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*/10", timezone="Asia/Kolkata"),
+        id="heartbeat",
+        name="Heartbeat",
+    )
+
+    # Agent cycle — every 5 min from 9:15 to 14:55, Mon–Fri
+    _scheduler.add_job(
+        _job_agent_cycle,
+        CronTrigger(
+            day_of_week="mon-fri",
+            hour="9-14",
+            minute="*/5",
+            timezone="Asia/Kolkata",
+        ),
+        id="agent_cycle",
+        name="Agent Cycle",
+    )
+
+    # 3:00pm squareoff
+    _scheduler.add_job(
+        _job_squareoff,
+        CronTrigger(day_of_week="mon-fri", hour=15, minute=0, timezone="Asia/Kolkata"),
+        id="squareoff",
+        name="3PM Squareoff",
+    )
+
+    # 3:30pm daily summary
+    _scheduler.add_job(
+        _job_daily_summary,
+        CronTrigger(day_of_week="mon-fri", hour=15, minute=30, timezone="Asia/Kolkata"),
+        id="daily_summary",
+        name="Daily Summary",
+    )
+
+    # 4:00pm post-market learning
+    _scheduler.add_job(
+        _job_daily_learning,
+        CronTrigger(day_of_week="mon-fri", hour=16, minute=0, timezone="Asia/Kolkata"),
+        id="daily_learning",
+        name="Daily Learning",
+    )
+
+    # If restarting within market hours, queue a catch-up cycle as the very first job.
+    # This runs inside the scheduler so it doesn't block startup or race with the squareoff job.
+    _maybe_schedule_immediate_cycle()
+
+    logger.info("Scheduler configured — starting (all times IST)")
+    logger.info("Market hours: %s – %s, Mon–Fri", config.MARKET_OPEN, config.MARKET_CLOSE)
+
+    try:
+        _scheduler.start()
+    except (KeyboardInterrupt, SystemExit):
+        _handle_shutdown(None, None)
+    except Exception as exc:
+        tb = traceback.format_exc()
+        logger.critical("Scheduler crashed: %s\n%s", exc, tb)
+        alerts.send_alert(
+            "Bot crash — scheduler stopped",
+            f"{type(exc).__name__}: {exc}\n{tb[-300:]}",
+            severity="CRITICAL",
+        )
+        # Attempt one restart — exit with non-zero so pm2 / supervisor restarts
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

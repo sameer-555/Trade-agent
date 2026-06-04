@@ -1,0 +1,21 @@
+# Secrets and credentials
+.env
+alerts_config.json
+
+# Runtime data
+journal.db
+trading_agent.log
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+venv/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# OS
+.DS_Store

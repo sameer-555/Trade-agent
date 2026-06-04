@@ -1,0 +1,8 @@
+{
+  "position_size_pct": 0.35,
+  "max_open_positions": 6,
+  "per_trade_stop_loss_pct": 0.04,
+  "daily_loss_limit_pct": 0.15,
+  "min_entry_confidence": 0.4,
+  "dry_run_capital": 300000.0
+}
