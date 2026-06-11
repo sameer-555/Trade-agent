@@ -42,7 +42,16 @@ _exit_map: dict[str, dict] = {}
 
 COOLDOWN_MINUTES: int = 30       # hard block after any exit
 PRICE_GATE_ATR: float = 0.5      # min price move (× ATR) needed to re-enter after cooldown
-MAX_ENTRIES_PER_SYMBOL: int = 3  # safety net: never trade same stock more than 3× per day
+
+# ---------------------------------------------------------------------------
+# In-memory candle cache — keyed by "symbol:interval"
+# Avoids re-downloading full 10-day history on every 5-min cycle.
+# Lifecycle: fresh (<4 min) → return as-is; stale → incremental fetch of last
+# 2 days + merge; no entry → full fetch. Cleared each morning.
+# ---------------------------------------------------------------------------
+_candle_cache: dict[str, tuple[datetime, pd.DataFrame]] = {}
+_CACHE_FRESH_SECONDS: int = 240       # return cached without any network call
+_CACHE_INCREMENTAL_DAYS: int = 5      # days to fetch for an incremental update (covers weekends/holidays)
 
 # VIX-adaptive ATR multiplier for stop-loss sizing.
 # Set by set_vix_level() before each scan so _score_candidate can use it.
@@ -60,7 +69,7 @@ _SIGNAL_WEIGHTS_FILE = Path("signal_weights.json")
 
 _DEFAULT_WEIGHTS: dict = {
     "bb_touch": 1.0, "stoch_crossover": 1.0, "stoch_oversold": 1.0,
-    "rsi_lt30": 1.0, "rsi_30_40": 1.0, "rsi_40_45": 1.0,
+    "rsi_lt25": 1.0, "rsi_lt30": 1.0, "rsi_30_40": 1.0,
     "macd_bullish": 1.0, "below_vwap": 1.0, "ema_bullish": 1.0,
     "vol_gt2x": 1.0, "vol_1_5_2x": 1.0, "daily_bullish": 1.0,
 }
@@ -224,12 +233,16 @@ def _fetch_from_yfinance(symbol: str, interval: str, days: int) -> Optional[pd.D
     ticker = symbol if symbol.startswith("^") else f"{symbol}.NS"
     end = datetime.now(IST)
     start = end - timedelta(days=days)
+    # Pass end as tomorrow so today's intraday session is included.
+    # yfinance treats a date string as midnight UTC (~5:30am IST), which
+    # cuts off today's candles entirely when end=today's date string.
+    end_str = (end + timedelta(days=1)).strftime("%Y-%m-%d")
 
     try:
         df: pd.DataFrame = yf.download(
             ticker,
             start=start.strftime("%Y-%m-%d"),
-            end=end.strftime("%Y-%m-%d"),
+            end=end_str,
             interval=interval,
             progress=False,
             auto_adjust=True,
@@ -260,24 +273,62 @@ def _fetch_from_yfinance(symbol: str, interval: str, days: int) -> Optional[pd.D
         return None
 
 
+def reset_candle_cache() -> None:
+    """Clear the in-memory candle cache. Called each morning so the first
+    cycle of the day always fetches a full fresh history."""
+    global _candle_cache
+    _candle_cache = {}
+    logger.info("Candle cache cleared — next scan will do full fetches")
+
+
 def fetch_candles(
     symbol: str,
     interval: str = config.CANDLE_INTERVAL,
     days: int = config.LOOKBACK_DAYS,
 ) -> Optional[pd.DataFrame]:
     """
-    Fetch OHLCV candles for *symbol*.
+    Fetch OHLCV candles for *symbol*, using an in-memory cache.
 
-    Tries Kite historical data first (real-time, already authenticated).
-    Falls back to yfinance if Kite is unavailable or returns no data.
-    Returns a DataFrame with columns: Open, High, Low, Close, Volume.
+    Cache behaviour:
+      - Fresh  (age < 4 min) : return cached DataFrame immediately, zero network calls.
+      - Stale  (age ≥ 4 min) : incremental fetch of last 2 days, merge + dedup with cache.
+      - No entry             : full fetch of `days` days, populate cache.
+
+    Kite MCP is intentionally not used here — its single persistent async session
+    cannot be safely shared across the scanner's ThreadPoolExecutor threads.
     """
-    # Always use yfinance for candle data. The Kite MCP session is a single
-    # persistent connection not safe for concurrent access from the scanner's
-    # ThreadPoolExecutor — parallel get_historical_data calls corrupt anyio
-    # cancel scopes and crash the session. Kite is reserved for sequential
-    # calls only (portfolio, orders, quotes).
-    return _fetch_from_yfinance(symbol, interval, days)
+    cache_key = f"{symbol}:{interval}"
+    now = datetime.now(IST)
+
+    cached = _candle_cache.get(cache_key)
+    if cached is not None:
+        cached_time, cached_df = cached
+        age = (now - cached_time).total_seconds()
+
+        if age < _CACHE_FRESH_SECONDS:
+            return cached_df
+
+        # Incremental: fetch only last 2 days and merge with existing history
+        new_df = _fetch_from_yfinance(symbol, interval, _CACHE_INCREMENTAL_DAYS)
+        if new_df is not None and not new_df.empty:
+            combined = pd.concat([cached_df, new_df])
+            combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+            # Cap to prevent unbounded growth: keep the most recent rows needed
+            max_rows = days * 200  # generous upper bound for any interval
+            if len(combined) > max_rows:
+                combined = combined.tail(max_rows)
+            _candle_cache[cache_key] = (now, combined)
+            return combined
+
+        # Incremental fetch failed — return the stale cache rather than nothing
+        logger.debug("Incremental fetch failed for %s — serving stale cache", symbol)
+        return cached_df
+
+    # No cache entry — full fetch
+    df = _fetch_from_yfinance(symbol, interval, days)
+    if df is not None:
+        _candle_cache[cache_key] = (now, df)
+    return df
 
 
 def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
@@ -408,6 +459,114 @@ def get_india_vix() -> dict:
         return {"level": None, "interpretation": "unknown"}
 
 
+def get_market_regime() -> dict:
+    """
+    Detect whether the market is trending or mean-reverting (choppy).
+
+    Uses three independent signals on Nifty 50 5-minute candles:
+      1. ADX(14)        — trend strength (>25 = trending, <20 = choppy)
+      2. Nifty slope    — % move over last 30 min (6 candles)
+      3. BB width %     — Bollinger Band width as % of price (expanding = trending)
+
+    Returns:
+      regime            : "choppy" | "trending_up" | "trending_down"
+      adx               : float
+      slope_pct         : float  (last-30-min Nifty change %)
+      bb_width_pct      : float
+      entry_allowed     : bool   (False in trending_down — mean reversion fails)
+      size_multiplier   : float  (0.5–1.3 — scale position size accordingly)
+      reason            : str
+    """
+    _DEFAULT = {
+        "regime": "choppy", "adx": None, "slope_pct": None, "bb_width_pct": None,
+        "entry_allowed": True, "size_multiplier": 1.0, "reason": "regime data unavailable",
+    }
+    try:
+        df = fetch_candles("^NSEI", interval="5m", days=3)
+        if df is None or len(df) < 30:
+            return _DEFAULT
+
+        df = df.copy()
+        high  = df["High"].astype(float)
+        low   = df["Low"].astype(float)
+        close = df["Close"].astype(float)
+
+        # --- ADX(14) via True Range / Directional Movement ---
+        tr   = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+        up   = high.diff()
+        down = -low.diff()
+        plus_dm  = np.where((up > down) & (up > 0), up, 0.0)
+        minus_dm = np.where((down > up) & (down > 0), down, 0.0)
+        n = 14
+        atr14     = tr.ewm(alpha=1/n, min_periods=n, adjust=False).mean()
+        plus_di   = 100 * pd.Series(plus_dm,  index=df.index).ewm(alpha=1/n, min_periods=n, adjust=False).mean() / atr14
+        minus_di  = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1/n, min_periods=n, adjust=False).mean() / atr14
+        dx        = (100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)).fillna(0)
+        adx       = float(dx.ewm(alpha=1/n, min_periods=n, adjust=False).mean().iloc[-1])
+
+        # --- 30-min slope (last 6 candles) ---
+        if len(df) >= 6:
+            slope_pct = float((close.iloc[-1] - close.iloc[-6]) / close.iloc[-6] * 100)
+        else:
+            slope_pct = 0.0
+
+        # --- Bollinger Band width % (last candle) ---
+        bb = BollingerBands(close=close, window=20, window_dev=2)
+        bb_width_pct = float(((bb.bollinger_hband() - bb.bollinger_lband()) / close * 100).iloc[-1])
+
+        # --- Classify ---
+        trending_adx   = adx > 25
+        strong_trend   = adx > 30
+        slope_up       = slope_pct >  0.4
+        slope_down     = slope_pct < -0.4
+        bb_wide        = bb_width_pct > 1.5
+
+        signals_trending_down = sum([strong_trend, slope_down, bb_wide and slope_down])
+        signals_trending_up   = sum([strong_trend, slope_up,   bb_wide and slope_up])
+
+        if signals_trending_down >= 2 or (trending_adx and slope_pct < -0.6):
+            regime         = "trending_down"
+            entry_allowed  = False
+            size_mult      = 0.0
+            reason = f"Trending DOWN — ADX={adx:.1f} slope={slope_pct:+.2f}% BB-width={bb_width_pct:.2f}% — blocking longs"
+
+        elif signals_trending_up >= 2 or (trending_adx and slope_pct > 0.6):
+            regime         = "trending_up"
+            entry_allowed  = True
+            # Counter-trend longs in an uptrend are riskier — keep size moderate
+            size_mult      = 0.75
+            reason = f"Trending UP — ADX={adx:.1f} slope={slope_pct:+.2f}% — reduced size (counter-trend risk)"
+
+        elif trending_adx:
+            # ADX elevated but slope mild — cautious entries only
+            regime         = "choppy"
+            entry_allowed  = True
+            size_mult      = 0.85
+            reason = f"Mild trend — ADX={adx:.1f} slope={slope_pct:+.2f}% — slightly reduced size"
+
+        else:
+            # Pure choppy / mean-reverting — ideal for this strategy
+            regime         = "choppy"
+            entry_allowed  = True
+            size_mult      = 1.15 if adx < 15 else 1.0   # boost size in very low ADX
+            reason = f"Choppy/mean-reverting — ADX={adx:.1f} slope={slope_pct:+.2f}% — {'boosted' if size_mult > 1 else 'normal'} size"
+
+        logger.info("Market regime: %s | %s", regime.upper(), reason)
+        return {
+            "regime":          regime,
+            "adx":             round(adx, 1),
+            "slope_pct":       round(slope_pct, 2),
+            "bb_width_pct":    round(bb_width_pct, 2),
+            "entry_allowed":   entry_allowed,
+            "size_multiplier": size_mult,
+            "reason":          reason,
+        }
+
+    except Exception as exc:
+        logger.warning("get_market_regime failed: %s — defaulting to choppy", exc)
+        return _DEFAULT
+
+
 def get_ltp(symbol: str) -> float:
     """
     Fetch the last-traded price via yfinance fast_info.
@@ -445,7 +604,7 @@ def get_sector_performance() -> dict:
     def _fetch_one(item):
         sector, ticker = item
         try:
-            df = _fetch_from_yfinance(ticker, "30m", 2)
+            df = _fetch_from_yfinance(ticker, "30m", 5)
             if df is None or df.empty:
                 return sector, None
             today_date = datetime.now(IST).date()
@@ -505,7 +664,7 @@ def get_daily_trend(symbol: str) -> str:
         return "neutral"
 
 
-def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
+def _score_candidate(symbol: str, df: pd.DataFrame):
     """
     Score a long-only candidate using Bollinger+Stochastic as primary signals,
     confirmed by RSI, MACD, VWAP, EMA, and volume.
@@ -514,18 +673,26 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
       - BB lower band touch (mean reversion setup)
       - Stochastic %K/%D bullish crossover in oversold zone
 
-    Supporting signals (1-2 pts each):
-      - RSI < 40 oversold
-      - MACD bullish crossover
-      - Price at/below VWAP (institutional support)
-      - EMA20 > EMA50 (daily uptrend context)
-      - Volume surge
+    Supporting signals:
+      - RSI < 25 extreme oversold: 5 pts (65.8% +3d win rate in backtest)
+      - RSI 25–30 oversold:        3 pts (51.9% win rate)
+      - RSI 31–33 soft oversold:   1 pt  (52.6% win rate, needs more confirmation)
+      - RSI > 33: hard rejected    (34-35 barely breaks even; 36-37 median -0.40%)
+      - MACD bullish crossover: 2 pts
+      - Volume > 2×: 2 pts | Volume 1.5–2×: 1 pt
+      - Price at/below VWAP: 1 pt
+      - EMA20 > EMA50: 1 pt
 
-    Minimum score of MIN_ENTRY_SCORE (4) required — below that returns None.
+    Returns a candidate dict on success, or a rejection reason string on failure.
     Long-only: never returns direction="sell".
     """
+    # Symbol blacklist — stocks that historically don't mean-revert on NSE
+    # (validated: 569 setups, 1yr backtest; min 3 setups required for blacklist)
+    if symbol in config.MEAN_REVERSION_BLACKLIST:
+        return "blacklisted"
+
     if df is None or len(df) < 55:
-        return None
+        return "insufficient_data"
 
     last = df.iloc[-1]
     prev = df.iloc[-2]
@@ -539,12 +706,20 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
         if not today_candles.empty:
             day_open = float(today_candles.iloc[0]["Open"])
             if day_open > 0 and (close - day_open) / day_open < -0.05:
-                return None
+                return "free_fall"
     except Exception:
         pass
     volume    = last.get("Volume")
     vol_ma    = last.get("Volume_MA_20")
     rsi       = last.get("RSI_14")
+
+    # Hard RSI ceiling — enforced here so no candidate above this reaches Claude.
+    # Backtesting 569 setups (1yr, 101 NSE large-caps) showed:
+    #   RSI 34-35: +0.09% avg at +3d → net loss after brokerage
+    #   RSI 36-37: median -0.40% at +3d → consistent loser
+    #   RSI 31-33: +0.39% avg → marginal but viable with confirming signals
+    if not pd.isna(rsi) and float(rsi) > 33:
+        return "rsi_ceiling"
     macd_line = last.get("MACD_line")
     macd_sig  = last.get("MACD_signal")
     p_macd    = prev.get("MACD_line")
@@ -562,10 +737,10 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
 
     # Volume is mandatory — no thin-market trades
     if pd.isna(volume) or pd.isna(vol_ma) or float(vol_ma) == 0:
-        return None
+        return "no_volume_data"
     vol_ratio = float(volume) / float(vol_ma)
     if vol_ratio < 1.2:
-        return None
+        return "low_volume"
 
     # --- Re-entry guard: cooldown + price gate ---
     exit_info = _exit_map.get(symbol)
@@ -580,7 +755,7 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
             if elapsed_min < COOLDOWN_MINUTES:
                 logger.debug("COOLDOWN: %s exited %.0f min ago (need %d) — skipping",
                              symbol, elapsed_min, COOLDOWN_MINUTES)
-                return None
+                return "cooldown"
 
             # Price gate: price must have moved ≥ 0.5 ATR from last exit
             if not pd.isna(atr) and float(atr) > 0:
@@ -591,7 +766,7 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
                         "PRICE GATE: %s moved ₹%.2f since exit (need ≥ ₹%.2f) — skipping",
                         symbol, price_move, min_move,
                     )
-                    return None
+                    return "price_gate"
         except Exception as exc:
             logger.warning("Re-entry guard failed for %s: %s", symbol, exc)
 
@@ -617,17 +792,21 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
 
     # Need at least one primary signal
     if not bb_signal and not stoch_signal:
-        return None
+        return "no_primary_signal"
 
     # --- Supporting: RSI oversold ---
+    # RSI > 33 is hard-rejected above. Tier weights from 569-setup backtest:
+    #   RSI < 25  → 65.8% win rate +3d, +0.91% avg — best band, scores 5
+    #   RSI 25–30 → 51.9% win rate +3d, +0.20% avg — decent, scores 3
+    #   RSI 31–33 → 52.6% win rate +3d, +0.39% avg — marginal, scores 1 (needs more confirmation)
     if not pd.isna(rsi):
         r = float(rsi)
-        if r < 30:
+        if r < 25:
+            score += 5 * w.get("rsi_lt25", 1.0)
+        elif r < 30:
             score += 3 * w.get("rsi_lt30", 1.0)
-        elif r < 40:
-            score += 2 * w.get("rsi_30_40", 1.0)
-        elif r < 45:
-            score += 1 * w.get("rsi_40_45", 1.0)
+        else:  # 30 ≤ r ≤ 33
+            score += 1 * w.get("rsi_30_40", 1.0)
 
     # --- Supporting: MACD bullish crossover ---
     macd_vals = [macd_line, macd_sig, p_macd, p_macd_s]
@@ -655,7 +834,7 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
 
     # Minimum score gate — weak setups never reach Claude
     if score < config.MIN_ENTRY_SCORE:
-        return None
+        return f"low_score({score:.1f}<{config.MIN_ENTRY_SCORE})"
 
     # Stop-loss: ATR-based (VIX-adaptive) refined by recent swing low structure.
     # Preference: swing low is more meaningful than arbitrary ATR distance for mean reversion
@@ -680,6 +859,14 @@ def _score_candidate(symbol: str, df: pd.DataFrame) -> Optional[dict]:
             pass
 
         target = round(close + 1.5 * sl_distance, 2)         # always 1.5:1 reward-to-risk
+
+        # Reject if target move is too small to clear charges.
+        # SL distance < 0.5% of price means the setup is within intraday noise — the
+        # target will also be tiny (1.5× the SL) and Zerodha round-trip charges will
+        # consume most or all of the gross profit regardless of quantity.
+        target_move_pct = (target - close) / close
+        if target_move_pct < 0.005:
+            return f"target_too_small({target_move_pct*100:.2f}%<0.5%)"
     else:
         atr_mult  = 0.0   # flag: ATR unavailable, fell back to flat %
         stop_loss = round(close * 0.98, 2)
@@ -760,41 +947,34 @@ def _refresh_exit_map() -> None:
         _exit_map = {}
 
 
-def _scan_one(symbol: str) -> Optional[dict]:
-    """Fetch, compute indicators, score, and apply multi-timeframe filter for one symbol."""
+def _scan_one(symbol: str) -> tuple[Optional[dict], str]:
+    """
+    Fetch, compute indicators, and score one symbol.
+    Returns (candidate_dict, "") on pass, or (None, rejection_reason) on fail.
+    """
     try:
-        # Skip sectors the learning cycle flagged for avoidance
         symbol_sector = config.SECTOR_MAP.get(symbol)
         if symbol_sector and symbol_sector in _avoided_sectors:
             logger.debug("Sector avoidance (learning): skipping %s (%s)", symbol, symbol_sector)
-            return None
+            return None, "sector_avoided"
 
         df = fetch_candles(symbol)
         if df is None:
-            return None
+            return None, "fetch_failed"
         df = compute_indicators(df)
-        candidate = _score_candidate(symbol, df)
-        if candidate is None:
-            return None
-
-        # Multi-timeframe: check daily trend alignment (long-only, so direction is always "buy")
-        daily_trend = get_daily_trend(symbol)
-        candidate["daily_trend"] = daily_trend
-
-        if daily_trend == "bullish":
-            candidate["score"] += 1 * _signal_weights.get("daily_bullish", 1.0)
-        # bearish daily is neutral for mean reversion: stock is oversold precisely because of it
-
-        return candidate
+        result = _score_candidate(symbol, df)
+        if isinstance(result, dict):
+            return result, ""
+        return None, result or "unknown"
     except Exception as exc:
         logger.warning("scan_universe: error processing %s: %s", symbol, exc)
-        return None
+        return None, "error"
 
 
 def scan_universe(
     symbols: list[str] = config.STOCK_UNIVERSE,
     top_n: int = 10,
-    workers: int = 10,
+    workers: int = 20,
 ) -> list[dict]:
     """
     Scan the stock universe in parallel and return the top_n candidates by score.
@@ -808,20 +988,29 @@ def scan_universe(
     if _avoided_sectors:
         logger.info("Sector avoidance active (learning notes): %s", _avoided_sectors)
     candidates = []
+    rejections: dict[str, int] = {}
     try:
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scan") as pool:
             futures = {pool.submit(_scan_one, sym): sym for sym in symbols}
             for future in as_completed(futures):
-                result = future.result()
-                if result:
-                    candidates.append(result)
+                candidate, reason = future.result()
+                if candidate:
+                    candidates.append(candidate)
+                elif reason:
+                    # Bucket low_score(X<9) variants under a single key for readability
+                    bucket = reason if not reason.startswith("low_score") else "low_score"
+                    rejections[bucket] = rejections.get(bucket, 0) + 1
     except RuntimeError:
         pass  # interpreter shutting down — return empty
 
     candidates.sort(key=lambda x: x["score"], reverse=True)
     top = candidates[:top_n]
+    rejection_summary = "  |  ".join(
+        f"{k}={v}" for k, v in sorted(rejections.items(), key=lambda x: -x[1])
+    )
     logger.info(
-        "Universe scan complete — %d/%d candidates passed, top %d selected",
+        "Universe scan complete — %d/%d candidates passed, top %d selected%s",
         len(candidates), len(symbols), len(top),
+        f"  |  rejections: {rejection_summary}" if rejection_summary else "",
     )
     return top

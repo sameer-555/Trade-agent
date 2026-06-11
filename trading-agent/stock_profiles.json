@@ -1,0 +1,638 @@
+{
+  "last_updated": "2026-06-06",
+  "symbols_profiled": 103,
+  "profiles": {
+    "RELIANCE": {
+      "win_rate": 0.366,
+      "avg_return_pct": -0.239,
+      "setups": 71,
+      "status": "weak"
+    },
+    "TCS": {
+      "win_rate": 0.516,
+      "avg_return_pct": -0.123,
+      "setups": 122,
+      "status": "neutral"
+    },
+    "INFY": {
+      "win_rate": 0.5,
+      "avg_return_pct": -0.343,
+      "setups": 78,
+      "status": "neutral"
+    },
+    "ICICIBANK": {
+      "win_rate": 0.405,
+      "avg_return_pct": -0.15,
+      "setups": 42,
+      "status": "weak"
+    },
+    "HINDUNILVR": {
+      "win_rate": 0.481,
+      "avg_return_pct": -0.02,
+      "setups": 79,
+      "status": "neutral"
+    },
+    "SBIN": {
+      "win_rate": 0.603,
+      "avg_return_pct": -0.047,
+      "setups": 73,
+      "status": "neutral"
+    },
+    "BHARTIARTL": {
+      "win_rate": 0.39,
+      "avg_return_pct": -0.164,
+      "setups": 59,
+      "status": "weak"
+    },
+    "KOTAKBANK": {
+      "win_rate": 0.634,
+      "avg_return_pct": 0.34,
+      "setups": 41,
+      "status": "strong"
+    },
+    "LT": {
+      "win_rate": 0.5,
+      "avg_return_pct": -0.242,
+      "setups": 80,
+      "status": "neutral"
+    },
+    "AXISBANK": {
+      "win_rate": 0.414,
+      "avg_return_pct": -0.037,
+      "setups": 70,
+      "status": "weak"
+    },
+    "ASIANPAINT": {
+      "win_rate": 0.423,
+      "avg_return_pct": 0.01,
+      "setups": 52,
+      "status": "weak"
+    },
+    "MARUTI": {
+      "win_rate": 0.415,
+      "avg_return_pct": -0.065,
+      "setups": 65,
+      "status": "weak"
+    },
+    "TITAN": {
+      "win_rate": 0.5,
+      "avg_return_pct": 0.377,
+      "setups": 54,
+      "status": "neutral"
+    },
+    "SUNPHARMA": {
+      "win_rate": 0.543,
+      "avg_return_pct": 0.2,
+      "setups": 46,
+      "status": "neutral"
+    },
+    "WIPRO": {
+      "win_rate": 0.479,
+      "avg_return_pct": -0.01,
+      "setups": 73,
+      "status": "neutral"
+    },
+    "POWERGRID": {
+      "win_rate": 0.571,
+      "avg_return_pct": 0.071,
+      "setups": 35,
+      "status": "neutral"
+    },
+    "NTPC": {
+      "win_rate": 0.438,
+      "avg_return_pct": 0.064,
+      "setups": 48,
+      "status": "weak"
+    },
+    "TECHM": {
+      "win_rate": 0.456,
+      "avg_return_pct": 0.025,
+      "setups": 57,
+      "status": "neutral"
+    },
+    "HCLTECH": {
+      "win_rate": 0.42,
+      "avg_return_pct": -0.268,
+      "setups": 81,
+      "status": "weak"
+    },
+    "BAJAJFINSV": {
+      "win_rate": 0.368,
+      "avg_return_pct": -0.206,
+      "setups": 57,
+      "status": "weak"
+    },
+    "TATAPOWER": {
+      "win_rate": 0.656,
+      "avg_return_pct": 0.372,
+      "setups": 32,
+      "status": "strong"
+    },
+    "TATASTEEL": {
+      "win_rate": 0.654,
+      "avg_return_pct": 0.244,
+      "setups": 52,
+      "status": "strong"
+    },
+    "JSWSTEEL": {
+      "win_rate": 0.436,
+      "avg_return_pct": -0.085,
+      "setups": 55,
+      "status": "weak"
+    },
+    "ONGC": {
+      "win_rate": 0.351,
+      "avg_return_pct": -0.24,
+      "setups": 57,
+      "status": "weak"
+    },
+    "COALINDIA": {
+      "win_rate": 0.581,
+      "avg_return_pct": -0.029,
+      "setups": 62,
+      "status": "neutral"
+    },
+    "GRASIM": {
+      "win_rate": 0.436,
+      "avg_return_pct": -0.099,
+      "setups": 39,
+      "status": "weak"
+    },
+    "DIVISLAB": {
+      "win_rate": 0.388,
+      "avg_return_pct": 0.192,
+      "setups": 49,
+      "status": "weak"
+    },
+    "DRREDDY": {
+      "win_rate": 0.432,
+      "avg_return_pct": -0.161,
+      "setups": 44,
+      "status": "weak"
+    },
+    "CIPLA": {
+      "win_rate": 0.414,
+      "avg_return_pct": -0.069,
+      "setups": 29,
+      "status": "weak"
+    },
+    "EICHERMOT": {
+      "win_rate": 0.397,
+      "avg_return_pct": -0.173,
+      "setups": 73,
+      "status": "weak"
+    },
+    "HEROMOTOCO": {
+      "win_rate": 0.464,
+      "avg_return_pct": -0.014,
+      "setups": 97,
+      "status": "neutral"
+    },
+    "BRITANNIA": {
+      "win_rate": 0.615,
+      "avg_return_pct": 0.184,
+      "setups": 39,
+      "status": "strong"
+    },
+    "TATACONSUM": {
+      "win_rate": 0.27,
+      "avg_return_pct": -0.262,
+      "setups": 37,
+      "status": "flag_review"
+    },
+    "ADANIPORTS": {
+      "win_rate": 0.643,
+      "avg_return_pct": 0.517,
+      "setups": 42,
+      "status": "strong"
+    },
+    "TRENT": {
+      "win_rate": 0.431,
+      "avg_return_pct": 0.087,
+      "setups": 51,
+      "status": "weak"
+    },
+    "BAJAJ-AUTO": {
+      "win_rate": 0.452,
+      "avg_return_pct": 0.013,
+      "setups": 42,
+      "status": "neutral"
+    },
+    "ZOMATO": {
+      "win_rate": 0.554,
+      "avg_return_pct": 0.316,
+      "setups": 65,
+      "status": "neutral"
+    },
+    "IRCTC": {
+      "win_rate": 0.478,
+      "avg_return_pct": -0.023,
+      "setups": 69,
+      "status": "neutral"
+    },
+    "HAL": {
+      "win_rate": 0.509,
+      "avg_return_pct": -0.13,
+      "setups": 57,
+      "status": "neutral"
+    },
+    "BEL": {
+      "win_rate": 0.526,
+      "avg_return_pct": 0.147,
+      "setups": 76,
+      "status": "neutral"
+    },
+    "DLF": {
+      "win_rate": 0.469,
+      "avg_return_pct": 0.526,
+      "setups": 49,
+      "status": "neutral"
+    },
+    "APOLLOHOSP": {
+      "win_rate": 0.591,
+      "avg_return_pct": 0.135,
+      "setups": 44,
+      "status": "strong"
+    },
+    "TVSMOTOR": {
+      "win_rate": 0.519,
+      "avg_return_pct": -0.04,
+      "setups": 81,
+      "status": "neutral"
+    },
+    "NAUKRI": {
+      "win_rate": 0.55,
+      "avg_return_pct": 0.374,
+      "setups": 60,
+      "status": "neutral"
+    },
+    "PERSISTENT": {
+      "win_rate": 0.409,
+      "avg_return_pct": -0.499,
+      "setups": 66,
+      "status": "weak"
+    },
+    "BANKBARODA": {
+      "win_rate": 0.563,
+      "avg_return_pct": 0.338,
+      "setups": 71,
+      "status": "neutral"
+    },
+    "CANBK": {
+      "win_rate": 0.418,
+      "avg_return_pct": 0.059,
+      "setups": 79,
+      "status": "weak"
+    },
+    "PNB": {
+      "win_rate": 0.425,
+      "avg_return_pct": 0.078,
+      "setups": 73,
+      "status": "weak"
+    },
+    "UNIONBANK": {
+      "win_rate": 0.453,
+      "avg_return_pct": -0.138,
+      "setups": 64,
+      "status": "neutral"
+    },
+    "FEDERALBNK": {
+      "win_rate": 0.38,
+      "avg_return_pct": -0.196,
+      "setups": 71,
+      "status": "weak"
+    },
+    "IDFCFIRSTB": {
+      "win_rate": 0.707,
+      "avg_return_pct": 0.554,
+      "setups": 58,
+      "status": "strong"
+    },
+    "BANDHANBNK": {
+      "win_rate": 0.698,
+      "avg_return_pct": 0.481,
+      "setups": 63,
+      "status": "strong"
+    },
+    "AUBANK": {
+      "win_rate": 0.55,
+      "avg_return_pct": 0.253,
+      "setups": 60,
+      "status": "neutral"
+    },
+    "CHOLAFIN": {
+      "win_rate": 0.3,
+      "avg_return_pct": -0.015,
+      "setups": 60,
+      "status": "flag_review"
+    },
+    "MUTHOOTFIN": {
+      "win_rate": 0.578,
+      "avg_return_pct": 0.382,
+      "setups": 83,
+      "status": "neutral"
+    },
+    "MANAPPURAM": {
+      "win_rate": 0.463,
+      "avg_return_pct": 0.462,
+      "setups": 54,
+      "status": "neutral"
+    },
+    "LICHSGFIN": {
+      "win_rate": 0.484,
+      "avg_return_pct": 0.185,
+      "setups": 64,
+      "status": "neutral"
+    },
+    "PFC": {
+      "win_rate": 0.382,
+      "avg_return_pct": -0.098,
+      "setups": 55,
+      "status": "weak"
+    },
+    "RECLTD": {
+      "win_rate": 0.542,
+      "avg_return_pct": 0.058,
+      "setups": 83,
+      "status": "neutral"
+    },
+    "HDFCAMC": {
+      "win_rate": 0.388,
+      "avg_return_pct": -0.181,
+      "setups": 80,
+      "status": "weak"
+    },
+    "HDFCLIFE": {
+      "win_rate": 0.438,
+      "avg_return_pct": 0.012,
+      "setups": 73,
+      "status": "weak"
+    },
+    "ICICIPRULI": {
+      "win_rate": 0.402,
+      "avg_return_pct": -0.143,
+      "setups": 97,
+      "status": "weak"
+    },
+    "SBILIFE": {
+      "win_rate": 0.524,
+      "avg_return_pct": 0.052,
+      "setups": 42,
+      "status": "neutral"
+    },
+    "ICICIGI": {
+      "win_rate": 0.573,
+      "avg_return_pct": 0.177,
+      "setups": 75,
+      "status": "neutral"
+    },
+    "LICI": {
+      "win_rate": 0.322,
+      "avg_return_pct": -0.264,
+      "setups": 90,
+      "status": "weak"
+    },
+    "MPHASIS": {
+      "win_rate": 0.487,
+      "avg_return_pct": -0.03,
+      "setups": 78,
+      "status": "neutral"
+    },
+    "OFSS": {
+      "win_rate": 0.438,
+      "avg_return_pct": 0.096,
+      "setups": 48,
+      "status": "weak"
+    },
+    "TATATECH": {
+      "win_rate": 0.491,
+      "avg_return_pct": 0.349,
+      "setups": 57,
+      "status": "neutral"
+    },
+    "KPITTECH": {
+      "win_rate": 0.691,
+      "avg_return_pct": 0.566,
+      "setups": 55,
+      "status": "strong"
+    },
+    "ABB": {
+      "win_rate": 0.657,
+      "avg_return_pct": 0.607,
+      "setups": 35,
+      "status": "strong"
+    },
+    "BHEL": {
+      "win_rate": 0.521,
+      "avg_return_pct": 0.214,
+      "setups": 48,
+      "status": "neutral"
+    },
+    "CGPOWER": {
+      "win_rate": 0.556,
+      "avg_return_pct": 0.493,
+      "setups": 36,
+      "status": "neutral"
+    },
+    "HAVELLS": {
+      "win_rate": 0.365,
+      "avg_return_pct": -0.307,
+      "setups": 63,
+      "status": "weak"
+    },
+    "SIEMENS": {
+      "win_rate": 0.492,
+      "avg_return_pct": 0.118,
+      "setups": 61,
+      "status": "neutral"
+    },
+    "CUMMINSIND": {
+      "win_rate": 0.517,
+      "avg_return_pct": 0.441,
+      "setups": 29,
+      "status": "neutral"
+    },
+    "ASTRAL": {
+      "win_rate": 0.556,
+      "avg_return_pct": 0.444,
+      "setups": 72,
+      "status": "neutral"
+    },
+    "TIINDIA": {
+      "win_rate": 0.625,
+      "avg_return_pct": 0.48,
+      "setups": 48,
+      "status": "strong"
+    },
+    "LUPIN": {
+      "win_rate": 0.707,
+      "avg_return_pct": 0.573,
+      "setups": 41,
+      "status": "strong"
+    },
+    "AUROPHARMA": {
+      "win_rate": 0.586,
+      "avg_return_pct": 0.358,
+      "setups": 29,
+      "status": "strong"
+    },
+    "TORNTPHARM": {
+      "win_rate": 0.509,
+      "avg_return_pct": 0.147,
+      "setups": 53,
+      "status": "neutral"
+    },
+    "ZYDUSLIFE": {
+      "win_rate": 0.409,
+      "avg_return_pct": -0.173,
+      "setups": 44,
+      "status": "weak"
+    },
+    "GLENMARK": {
+      "win_rate": 0.545,
+      "avg_return_pct": 0.004,
+      "setups": 66,
+      "status": "neutral"
+    },
+    "BIOCON": {
+      "win_rate": 0.481,
+      "avg_return_pct": 0.202,
+      "setups": 52,
+      "status": "neutral"
+    },
+    "ALKEM": {
+      "win_rate": 0.674,
+      "avg_return_pct": 0.146,
+      "setups": 43,
+      "status": "strong"
+    },
+    "MAXHEALTH": {
+      "win_rate": 0.596,
+      "avg_return_pct": 0.221,
+      "setups": 47,
+      "status": "strong"
+    },
+    "IOC": {
+      "win_rate": 0.397,
+      "avg_return_pct": -0.119,
+      "setups": 58,
+      "status": "weak"
+    },
+    "NMDC": {
+      "win_rate": 0.474,
+      "avg_return_pct": -0.455,
+      "setups": 57,
+      "status": "neutral"
+    },
+    "SAIL": {
+      "win_rate": 0.491,
+      "avg_return_pct": -0.336,
+      "setups": 55,
+      "status": "neutral"
+    },
+    "VEDL": {
+      "win_rate": 0.342,
+      "avg_return_pct": -0.381,
+      "setups": 79,
+      "status": "weak"
+    },
+    "GODREJCP": {
+      "win_rate": 0.327,
+      "avg_return_pct": -0.184,
+      "setups": 49,
+      "status": "weak"
+    },
+    "MARICO": {
+      "win_rate": 0.579,
+      "avg_return_pct": 0.307,
+      "setups": 38,
+      "status": "neutral"
+    },
+    "SHREECEM": {
+      "win_rate": 0.638,
+      "avg_return_pct": 0.193,
+      "setups": 69,
+      "status": "strong"
+    },
+    "PIDILITIND": {
+      "win_rate": 0.412,
+      "avg_return_pct": -0.013,
+      "setups": 51,
+      "status": "weak"
+    },
+    "BOSCHLTD": {
+      "win_rate": 0.381,
+      "avg_return_pct": -0.274,
+      "setups": 63,
+      "status": "weak"
+    },
+    "MOTHERSON": {
+      "win_rate": 0.4,
+      "avg_return_pct": -0.054,
+      "setups": 55,
+      "status": "weak"
+    },
+    "OBEROIRLTY": {
+      "win_rate": 0.531,
+      "avg_return_pct": 0.082,
+      "setups": 32,
+      "status": "neutral"
+    },
+    "PRESTIGE": {
+      "win_rate": 0.553,
+      "avg_return_pct": 0.579,
+      "setups": 47,
+      "status": "neutral"
+    },
+    "INDUSTOWER": {
+      "win_rate": 0.576,
+      "avg_return_pct": 0.187,
+      "setups": 33,
+      "status": "neutral"
+    },
+    "DIXON": {
+      "win_rate": 0.404,
+      "avg_return_pct": -0.364,
+      "setups": 89,
+      "status": "weak"
+    },
+    "TATACOMM": {
+      "win_rate": 0.564,
+      "avg_return_pct": 0.597,
+      "setups": 55,
+      "status": "neutral"
+    },
+    "CONCOR": {
+      "win_rate": 0.522,
+      "avg_return_pct": 0.094,
+      "setups": 69,
+      "status": "neutral"
+    },
+    "KALYANKJIL": {
+      "win_rate": 0.591,
+      "avg_return_pct": 0.106,
+      "setups": 66,
+      "status": "strong"
+    },
+    "POLICYBZR": {
+      "win_rate": 0.556,
+      "avg_return_pct": 0.303,
+      "setups": 72,
+      "status": "neutral"
+    }
+  },
+  "flagged_for_review": [
+    {
+      "symbol": "TATACONSUM",
+      "win_rate": 0.27,
+      "avg_return_pct": -0.262,
+      "setups": 37
+    },
+    {
+      "symbol": "CHOLAFIN",
+      "win_rate": 0.3,
+      "avg_return_pct": -0.015,
+      "setups": 60
+    }
+  ]
+}

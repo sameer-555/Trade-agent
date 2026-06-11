@@ -1,0 +1,17 @@
+{
+  "bb_touch": 1.0,
+  "stoch_crossover": 0.979,
+  "stoch_oversold": 1.01,
+  "rsi_lt30": 1.0,
+  "rsi_30_40": 1.01,
+  "rsi_40_45": 1.0,
+  "macd_bullish": 1.0,
+  "below_vwap": 1.0,
+  "ema_bullish": 1.003,
+  "vol_gt2x": 0.993,
+  "vol_1_5_2x": 1.0,
+  "daily_bullish": 1.0,
+  "updated": "2026-06-05",
+  "total_trades": 51,
+  "baseline_win_rate": 27.5
+}

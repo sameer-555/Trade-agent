@@ -21,11 +21,19 @@ IST = ZoneInfo("Asia/Kolkata")
 # DB helpers
 # ---------------------------------------------------------------------------
 
+_conn: Optional[sqlite3.Connection] = None
+
+
 def _get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(config.DB_FILE, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")  # allow concurrent readers during writes
-    return conn
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect(config.DB_FILE, check_same_thread=False)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA synchronous=NORMAL")
+        _conn.execute("PRAGMA cache_size=-32000")
+        _conn.execute("PRAGMA temp_store=MEMORY")
+    return _conn
 
 
 def init_risk_db() -> None:

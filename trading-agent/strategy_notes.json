@@ -118,5 +118,127 @@
       "repeat_entry_requirement": "new_price_low_required",
       "notes": "Core BB mean-reversion strategy is working well \u2014 do not loosen parameters. Tighten RSI strictly to 35, enforce StochK \u2264 30, raise min confidence to 0.68. The losses today were all rule violations that already existed \u2014 execution discipline is the issue, not the strategy itself. TORNTPHARM repeat-signal rule from yesterday was broken today costing \u20b9119.60; enforce the single-entry-per-symbol flag in the system."
     }
+  },
+  {
+    "date": "2026-06-04",
+    "total_trades": 46,
+    "wins": 12,
+    "losses": 34,
+    "net_pnl": 36.57,
+    "summary": "Near-breakeven disaster day with 34 losses \u2014 over-trading the same setups repeatedly across identical signal values produced massive churn with only \u20b936.57 net on 46 trades",
+    "winning_patterns": [
+      "TRENT: BB lower band + StochK 9.1 (deep capitulation) + volume 1.78x + EMA bullish \u2014 two entries netted \u20b91075.86 combined, best performer of the day",
+      "IRCTC: BB + RSI 37.5 (soft miss but within tolerance) + StochK deep oversold \u2014 2 of 4 entries won, specifically the later-timed ones suggesting price actually reversed",
+      "JSWSTEEL: BB + StochK 11.9 + volume 2.58x capitulation \u2014 won on entries 3 and 4 (later in day), suggesting early entries were premature and mean-reversion needed more time",
+      "INDUSTOWER: Large-lot entry (200 qty) at conf 0.70 won \u20b9402.48 while small-lot entries on same signal lost \u2014 entry timing and lot size interaction mattered",
+      "SIEMENS: One win at \u20b9194.60 appeared on later entry after two prior losses \u2014 again, timing within the day mattered more than signal presence",
+      "PERSISTENT: First entry (conf 0.74, RSI 28.9 deeply oversold) won \u20b9138.52 \u2014 subsequent repeat entries on identical signal values all lost"
+    ],
+    "losing_patterns": [
+      "REPEAT ENTRIES ON IDENTICAL SIGNAL VALUES \u2014 the single biggest loss driver: PERSISTENT entered 4 times with same RSI 28.9/StochK values, 3 losses; MARICO entered 4 times same RSI 34.6/StochK 0.0, 4 losses; JSWSTEEL 4 entries same StochK 11.9, 2 losses; HAVELLS 4 entries same RSI 35.6/StochK 18.8, 3 losses",
+      "RSI 35-40 zone without strict confirmation \u2014 GAIL (RSI 37.1), IRCTC (RSI 37.5), INDUSTOWER (RSI 36.7), HAVELLS (RSI 35.6) all borderline and mostly lost",
+      "HEROMOTOCO: No RSI mentioned in signal, only StochK 17 + volume \u2014 missing RSI confirmation, 4 entries all lost \u20b9158.45 combined",
+      "BHEL: BB + StochK 8.7 + volume 2.46x but no RSI below 35 mentioned \u2014 2 entries, 2 losses totaling \u20b9216.08",
+      "MARICO: 4 entries, 4 losses (\u20b9306.25 total loss) \u2014 RSI 34.6 meets hard rule but StochK 0.0 extreme did not prevent continued downtrend",
+      "ASIANPAINT: 4 entries (RSI 31.9, StochK 0.0 \u2014 technically strong signal), 3 losses, only 1 small win \u2014 strong oversold readings did NOT guarantee reversal today",
+      "NESTLEIND: RSI 40.6 \u2014 well above the 35 hard threshold, entered twice, 1 loss; RSI 40.6 should have been a hard reject",
+      "Low-confidence entries (0.62\u20130.65) generated disproportionate losses: EICHERMOT 0.62, HEROMOTOCO 0.62/0.65/0.66, NESTLEIND 0.62 \u2014 all lost or near-zero"
+    ],
+    "sector_notes": {
+      "Steel/Metals (JSWSTEEL)": "Mixed \u2014 2W/2L on identical signals; only later-day entries won suggesting intraday momentum shift needed; avoid early entries",
+      "Consumer Durables (HAVELLS)": "Avoid \u2014 1W/3L, RSI 35.6 borderline proved unreliable all day, signals did not resolve",
+      "IT (PERSISTENT)": "Avoid repeats \u2014 1W/3L; first entry at RSI 28.9 won but subsequent identical-signal re-entries all lost; one-entry-per-day rule mandatory",
+      "Auto (HEROMOTOCO, EICHERMOT)": "Avoid \u2014 0W/5L combined; no RSI confirmation present in most signals, volume capitulation alone insufficient",
+      "FMCG (MARICO, NESTLEIND)": "Avoid \u2014 MARICO 0W/4L (\u20b9306 loss), NESTLEIND mixed; FMCG mean-reversion not working today",
+      "Paints (ASIANPAINT)": "Avoid \u2014 1W/3L despite strong RSI+StochK readings; sector-level downtrend overriding oversold signals",
+      "Consumer (TRENT)": "Strong \u2014 2W/0L, \u20b91075 profit; best sector of the day; BB+StochK capitulation pattern worked cleanly",
+      "Telecom/Infra (INDUSTOWER)": "Mixed \u2014 1W/3L; one large-lot win dominated, smaller entries lost; signal borderline at RSI 36.7",
+      "Transport (IRCTC)": "Mixed \u2014 2W/2L; later entries won, early entries lost; wait for confirmation of reversal before entering",
+      "Energy (GAIL)": "Weak \u2014 1W/3L; RSI 37.1 consistently above threshold, do not apply soft tolerance to GAIL",
+      "Capital Goods (SIEMENS, BHEL)": "Avoid \u2014 SIEMENS 1W/2L with \u20b9229 net loss; BHEL 0W/2L; heavy capital goods not responding to oversold signals",
+      "Banking/Finance": "No trades today \u2014 neutral"
+    },
+    "confidence_accuracy": "Conf 0.74 went 1W/4L (worst ratio \u2014 PERSISTENT/MARICO repeat entries inflated high-conf losses); Conf 0.72 went 2W/5L (ASIANPAINT, MARICO losses dominant); Conf 0.70 went 3W/6L (TRENT wins saved this band, SIEMENS/INDUSTOWER dragged); Conf 0.68 went 2W/7L (BHEL, JSWSTEEL, GAIL losses); Conf 0.62-0.66 went 4W/12L \u2014 confidence was NOT predictive today due to repeat-signal contamination; the confidence metric is meaningless when the same signal is re-used 3-4x on one stock",
+    "rules_for_tomorrow": [
+      "HARD RULE: Maximum 1 entry per stock per day \u2014 no exceptions; if the signal is the same RSI/StochK values as a prior entry that day, it is a REPEAT and must be rejected outright",
+      "HARD RULE: RSI must be strictly \u2264 35 for entry \u2014 RSI 35.6 (HAVELLS), 36.7 (INDUSTOWER), 37.1 (GAIL), 37.5 (IRCTC), 38.4 (JSWSTEEL), 40.6 (NESTLEIND) are all REJECTIONS; no soft tolerance exceptions",
+      "HARD RULE: Minimum confidence 0.70 \u2014 all 0.62, 0.65, 0.66 trades today were net negative; nothing below 0.70 tomorrow",
+      "HARD RULE: RSI must be explicitly confirmed in the signal \u2014 HEROMOTOCO had no RSI value, only StochK; reject any signal where RSI is not confirmed \u2264 35",
+      "FMCG sector (MARICO, NESTLEIND, HAVELLS) \u2014 avoid entirely tomorrow; sector showed persistent downtrend overriding all oversold indicators today",
+      "Auto sector (HEROMOTOCO, EICHERMOT) \u2014 avoid; no RSI confirmation present and consistent losses",
+      "Paints sector (ASIANPAINT) \u2014 avoid; RSI 31.9 + StochK 0.0 still produced 3 losses; sector in downtrend",
+      "Capital Goods (SIEMENS, BHEL) \u2014 avoid; \u20b9445 combined loss, signals did not resolve",
+      "TRENT pattern is the template for tomorrow: BB lower band + StochK \u2264 10 (deep capitulation) + volume \u2265 1.5x + EMA bullish alignment \u2014 this was the only consistently profitable setup",
+      "Before entering any trade, verify: is this signal value FRESH (new price leg lower) or STATIC (same RSI/StochK as earlier today)? Static = no trade",
+      "Require ALL FOUR: BB lower band hit + RSI \u2264 35 + StochK \u2264 20 + volume \u2265 1.5x \u2014 do not enter on 3 of 4",
+      "For stocks that lost on first entry today (MARICO, HAVELLS, ASIANPAINT, HEROMOTOCO, BHEL, PERSISTENT): do not re-enter tomorrow unless RSI has deteriorated further and price has made a new low vs. today's close",
+      "Cap total trades at 15 maximum for the day \u2014 46 trades with 74% loss rate is catastrophic churn; fewer, higher-quality entries only",
+      "Position sizing: for conf 0.70 trades, maximum 20 shares on stocks priced above \u20b9500; for conf 0.72+, maximum 30 shares \u2014 today's large-lot losses (JSWSTEEL 55 qty, GAIL 400 qty) were disproportionate"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 35,
+      "stoch_k_threshold": 20,
+      "min_confidence": 0.7,
+      "max_trades_per_stock_per_day": 1,
+      "max_total_trades_per_day": 15,
+      "volume_multiplier_min": 1.5,
+      "soft_tolerance_on_rsi": false,
+      "notes": "The core problem today was not signal quality \u2014 it was repeat entries on identical static signals and ignoring the 1-entry-per-stock rule established on 2026-06-02. 34 of 46 trades were repeat entries that added no new information. Tighten to 1 entry per stock, RSI strictly \u2264 35 (no soft exceptions), and avoid FMCG/Auto/Paints sectors showing persistent weakness. TRENT-style setups (StochK \u2264 10, volume capitulation, EMA bullish) are the target pattern for tomorrow."
+    }
+  },
+  {
+    "date": "2026-06-05",
+    "total_trades": 5,
+    "wins": 2,
+    "losses": 3,
+    "net_pnl": 72.45,
+    "summary": "Low-volume day with quad-confirmation BB+RSI oversold setups \u2014 NTPC split result (1W/1L on near-identical signals) and OFSS large loss highlight repeat-entry and position-sizing risks persisting from prior days",
+    "winning_patterns": [
+      "BB lower band hit + RSI deeply oversold (\u226435) + StochK extreme (\u226420) + high confidence (\u22650.72) \u2014 NTPC first entry (conf 0.82, +\u20b9158.77) and MOTHERSON (conf 0.72, StochK 7.0, +\u20b983.33) both fit this profile",
+      "StochK \u2264 10 (extreme capitulation zone) was present in both winners \u2014 MOTHERSON StochK 7.0 is the strongest signal quality marker today",
+      "Larger quantity on confident first-entry wins: NTPC 62 shares captured the full mean-reversion move on the initial entry"
+    ],
+    "losing_patterns": [
+      "REPEAT ENTRY on same signal values \u2014 NTPC second entry (conf 0.82, RSI 26.2, same signal description) is a textbook repeat-entry violation; prior rules explicitly banned this; the \u20b9-20.70 loss confirms the pattern has exhausted after first fill",
+      "IT sector (OFSS) with large position sizing \u2014 4 shares at high price produced \u20b9-117.03, the largest single loss of the day; quad-confirmation did not protect against sector-level downtrend pressure",
+      "ZYDUSLIFE Pharma entry at RSI 31.0 + StochK 17.4 \u2014 signal appeared valid but conf 0.74 with no volume confirmation mentioned; Pharma sector has shown inconsistency across recent days"
+    ],
+    "sector_notes": {
+      "Energy/Utilities": "NTPC split result \u2014 first entry valid and profitable, second entry repeat violation; treat as 1-entry-per-day sector; net positive but rule breach cost \u20b920.70",
+      "IT": "avoid \u2014 OFSS \u20b9-117.03 loss despite extreme RSI 24.8 oversold; IT sector in structural downtrend overriding all oversold indicators; same pattern seen with HCLTECH on 2026-06-02; ban IT entries until sector trend reverses",
+      "Pharma": "caution \u2014 ZYDUSLIFE loss; Pharma oversold signals not resolving cleanly; require StochK \u2264 15 and volume \u2265 2x before entering any Pharma name",
+      "Auto/Industrials": "MOTHERSON positive \u2014 auto component with extreme StochK capitulation (7.0) worked cleanly; sector valid when StochK is in single digits",
+      "Banking": "no data today \u2014 neutral"
+    },
+    "confidence_accuracy": "Conf 0.82 went 1W/2L today \u2014 high confidence did NOT protect against repeat-entry (NTPC #2) or sector downtrend (OFSS); conf 0.72 (MOTHERSON) won cleanly; calibration is skewed \u2014 confidence reflects signal quality not sector context, so sector filter must be applied BEFORE confidence is trusted",
+    "rules_for_tomorrow": [
+      "HARD RULE (carried forward, violated today): Maximum 1 entry per stock per day \u2014 NTPC had 2 entries with identical RSI 26.2 signal; second entry cost \u20b920.70 and must never happen again; if first entry fills, that stock is CLOSED for the day",
+      "HARD RULE: Ban IT sector entirely (OFSS, INFY, TCS, HCLTECH, WIPRO, TECHM already flagged) \u2014 quad-confirmation oversold setups in IT are not resolving; \u20b9-117.03 on 4 shares at extreme RSI 24.8 proves sector downtrend overrides indicators",
+      "HARD RULE: Before any entry, classify signal as FRESH or REPEAT \u2014 if RSI and StochK values match any prior entry on that stock today, reject immediately regardless of confidence level",
+      "Pharma sector (ZYDUSLIFE, AUROPHARMA, LUPIN): require StochK \u2264 15 AND volume \u2265 2x average \u2014 StochK 17.4 (ZYDUSLIFE today) is borderline noise zone; tighten to \u2264 15 for Pharma",
+      "Require explicit volume confirmation (\u2265 1.5x average) in signal description before entry \u2014 ZYDUSLIFE and OFSS signals did not mention volume; no volume mention = no trade",
+      "For stocks priced above \u20b92000 (OFSS ~\u20b911000+), maximum 2 shares regardless of confidence \u2014 \u20b9117 loss on 4 shares is acceptable; scaling up on high-price IT names is catastrophic",
+      "StochK \u2264 15 preferred for all entries (not \u2264 20) \u2014 today's winner MOTHERSON had StochK 7.0; ZYDUSLIFE at 17.4 lost; tighten the threshold",
+      "Minimum confidence 0.74 for Pharma and IT-adjacent sectors \u2014 ZYDUSLIFE at 0.74 was borderline; raise to 0.76 for these sectors or avoid entirely",
+      "Cap total trades at 8 maximum for the day \u2014 5 trades today is healthy volume; do not chase setups after 8 entries",
+      "After first profitable trade on a stock, do not re-enter same day even if a new candle forms \u2014 mean reversion is typically a one-shot event per session"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 33,
+      "stoch_k_threshold": 15,
+      "min_confidence": 0.74,
+      "max_trades_per_day": 8,
+      "max_entries_per_stock_per_day": 1,
+      "volume_confirmation_required": true,
+      "volume_multiplier_min": 1.5,
+      "banned_sectors": [
+        "IT"
+      ],
+      "caution_sectors": [
+        "Pharma"
+      ],
+      "max_shares_above_2000_price": 2,
+      "notes": "Core setup remains valid (BB+RSI+StochK oversold) but entry discipline is breaking down on repeats and sector filters \u2014 tighten StochK to \u226415, enforce 1-entry-per-stock hard stop, and ban IT until sector trend reverses; today's net positive \u20b972.45 masks that the repeat NTPC entry and OFSS sector bet both violated existing rules"
+    }
   }
 ]

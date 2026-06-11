@@ -14,12 +14,22 @@ import config
 logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 
+# Single persistent connection — avoids re-opening and re-running pragmas on
+# every query. SQLite's default "serialized" threading mode makes this safe
+# across threads with check_same_thread=False.
+_conn: Optional[sqlite3.Connection] = None
+
 
 def _get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(config.DB_FILE, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")  # allow concurrent readers during writes
-    return conn
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect(config.DB_FILE, check_same_thread=False)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA journal_mode=WAL")    # concurrent readers + writer
+        _conn.execute("PRAGMA synchronous=NORMAL")  # safe with WAL, 2× faster writes
+        _conn.execute("PRAGMA cache_size=-32000")   # 32 MB page cache in RAM
+        _conn.execute("PRAGMA temp_store=MEMORY")   # temp tables in RAM
+    return _conn
 
 
 def _migrate_db(conn: sqlite3.Connection) -> None:

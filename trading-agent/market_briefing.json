@@ -1,0 +1,253 @@
+{
+  "date": "2026-06-08",
+  "generated_at": "09:00 IST",
+  "nifty_trend": "neutral",
+  "vix": {
+    "level": 15.79,
+    "change_pct": -0.63,
+    "interpretation": "low"
+  },
+  "regime": {
+    "name": "choppy",
+    "adx": 18.9,
+    "slope_pct": 0.04,
+    "entry_allowed": true,
+    "size_multiplier": 1.0,
+    "reason": "Choppy/mean-reverting \u2014 ADX=18.9 slope=+0.04% \u2014 normal size"
+  },
+  "sector_performance": {},
+  "focus_sectors": [],
+  "avoid_sectors": [],
+  "neutral_sectors": [],
+  "opportunities": [
+    {
+      "symbol": "IDFCFIRSTB",
+      "win_rate": 0.707,
+      "avg_return_pct": 0.554,
+      "setups": 58,
+      "status": "strong",
+      "sector": "Banking",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.707
+    },
+    {
+      "symbol": "LUPIN",
+      "win_rate": 0.707,
+      "avg_return_pct": 0.573,
+      "setups": 41,
+      "status": "strong",
+      "sector": "Pharma",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.707
+    },
+    {
+      "symbol": "BANDHANBNK",
+      "win_rate": 0.698,
+      "avg_return_pct": 0.481,
+      "setups": 63,
+      "status": "strong",
+      "sector": "Banking",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.698
+    },
+    {
+      "symbol": "KPITTECH",
+      "win_rate": 0.691,
+      "avg_return_pct": 0.566,
+      "setups": 55,
+      "status": "strong",
+      "sector": "IT",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.691
+    },
+    {
+      "symbol": "ALKEM",
+      "win_rate": 0.674,
+      "avg_return_pct": 0.146,
+      "setups": 43,
+      "status": "strong",
+      "sector": "Pharma",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.674
+    },
+    {
+      "symbol": "ABB",
+      "win_rate": 0.657,
+      "avg_return_pct": 0.607,
+      "setups": 35,
+      "status": "strong",
+      "sector": "Industrial",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.657
+    },
+    {
+      "symbol": "TATAPOWER",
+      "win_rate": 0.656,
+      "avg_return_pct": 0.372,
+      "setups": 32,
+      "status": "strong",
+      "sector": "Energy",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.656
+    },
+    {
+      "symbol": "TATASTEEL",
+      "win_rate": 0.654,
+      "avg_return_pct": 0.244,
+      "setups": 52,
+      "status": "strong",
+      "sector": "Metal",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.654
+    },
+    {
+      "symbol": "ADANIPORTS",
+      "win_rate": 0.643,
+      "avg_return_pct": 0.517,
+      "setups": 42,
+      "status": "strong",
+      "sector": "Ports",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.643
+    },
+    {
+      "symbol": "SHREECEM",
+      "win_rate": 0.638,
+      "avg_return_pct": 0.193,
+      "setups": 69,
+      "status": "strong",
+      "sector": "Cement",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.638
+    },
+    {
+      "symbol": "KOTAKBANK",
+      "win_rate": 0.634,
+      "avg_return_pct": 0.34,
+      "setups": 41,
+      "status": "strong",
+      "sector": "Banking",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.634
+    },
+    {
+      "symbol": "TIINDIA",
+      "win_rate": 0.625,
+      "avg_return_pct": 0.48,
+      "setups": 48,
+      "status": "strong",
+      "sector": "Auto",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.625
+    },
+    {
+      "symbol": "BRITANNIA",
+      "win_rate": 0.615,
+      "avg_return_pct": 0.184,
+      "setups": 39,
+      "status": "strong",
+      "sector": "FMCG",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.615
+    },
+    {
+      "symbol": "SBIN",
+      "win_rate": 0.603,
+      "avg_return_pct": -0.047,
+      "setups": 73,
+      "status": "neutral",
+      "sector": "Banking",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.603
+    },
+    {
+      "symbol": "MAXHEALTH",
+      "win_rate": 0.596,
+      "avg_return_pct": 0.221,
+      "setups": 47,
+      "status": "strong",
+      "sector": "Healthcare",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.596
+    },
+    {
+      "symbol": "APOLLOHOSP",
+      "win_rate": 0.591,
+      "avg_return_pct": 0.135,
+      "setups": 44,
+      "status": "strong",
+      "sector": "Healthcare",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.591
+    },
+    {
+      "symbol": "KALYANKJIL",
+      "win_rate": 0.591,
+      "avg_return_pct": 0.106,
+      "setups": 66,
+      "status": "strong",
+      "sector": "Jewellery",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.591
+    },
+    {
+      "symbol": "AUROPHARMA",
+      "win_rate": 0.586,
+      "avg_return_pct": 0.358,
+      "setups": 29,
+      "status": "strong",
+      "sector": "Pharma",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.586
+    },
+    {
+      "symbol": "COALINDIA",
+      "win_rate": 0.581,
+      "avg_return_pct": -0.029,
+      "setups": 62,
+      "status": "neutral",
+      "sector": "Energy",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.581
+    },
+    {
+      "symbol": "MARICO",
+      "win_rate": 0.579,
+      "avg_return_pct": 0.307,
+      "setups": 38,
+      "status": "neutral",
+      "sector": "FMCG",
+      "sector_change_pct": 0.0,
+      "rank_score": 0.579
+    }
+  ],
+  "sizing_tiers": {
+    "tier1_1_2x_rr_2_0": [
+      "IDFCFIRSTB",
+      "LUPIN",
+      "BANDHANBNK",
+      "KPITTECH",
+      "ALKEM",
+      "ABB",
+      "TATAPOWER",
+      "TATASTEEL"
+    ],
+    "tier2_1_1x_rr_1_75": [
+      "ADANIPORTS",
+      "SHREECEM",
+      "KOTAKBANK",
+      "TIINDIA",
+      "BRITANNIA",
+      "SBIN",
+      "MAXHEALTH",
+      "APOLLOHOSP",
+      "KALYANKJIL",
+      "AUROPHARMA",
+      "COALINDIA",
+      "MARICO"
+    ],
+    "tier3_1_0x_rr_1_5": [],
+    "tier4_0_85x_rr_1_2": []
+  },
+  "session_guidance": "Choppy/ranging market \u2014 mean-reversion conditions good. Standard size. VIX 15.8 (normal) \u2014 standard ATR-based stops. Best entry window: 9:30\u201312:30 IST (5,729-setup backtest confirms morning edge)."
+}

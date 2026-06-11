@@ -20,6 +20,8 @@ import market_data
 import journal
 import risk_manager
 import learning
+import weekly_backtest
+import market_briefing
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +51,17 @@ Decision framework per cycle:
 2. Nifty 50 trend is for SIZING only — a bearish Nifty does NOT veto entries.
    In a bearish market, oversold mean-reversion setups often produce the best bounces.
 3. Scan candidates: Bollinger lower band touch is the PRIMARY signal.
-   Supporting signals (stronger setup with more = higher confidence):
-     - RSI < 30: strong oversold → +0.15 confidence
-     - RSI < 25: extreme oversold → +0.20 confidence
+   RSI HARD CEILING — NEVER negotiable (validated: 569 setups, 1yr backtest, 101 NSE stocks):
+   - RSI > 33: HARD REJECT. Not negotiable, no exceptions. The scanner already blocks these.
+     Backtest result: RSI 34–35 avg +0.09% at +3d (net loss after brokerage); RSI 36–37 median -0.40%.
+   - RSI ≤ 33: valid entry range — evaluate by tier below.
+
+   RSI quality tiers — directly adjust your confidence:
+   - RSI < 25  (Tier 1): 65.8% win rate, avg +0.91% at +3d → confidence 0.75+ if other criteria met
+   - RSI 25–30 (Tier 2): 51.9% win rate, avg +0.20% at +3d → standard evaluation
+   - RSI 31–33 (Tier 3): 52.6% win rate, avg +0.39% at +3d → needs BB + StochK<20 + vol>1.5x minimum
+
+   Supporting signals (adjust confidence within tier):
      - StochK < 20: oversold stochastic → +0.10 confidence
      - Volume > 1.5x: capitulation volume → +0.10 confidence
      - Volume > 2.0x: strong capitulation → +0.15 confidence
@@ -59,9 +69,28 @@ Decision framework per cycle:
      - Close > VWAP: intraday strength → +0.05 confidence
      - EMA bearish: EXPECTED in mean reversion — neutral, not negative
      - Daily trend bearish: EXPECTED — neutral, not negative
-   Minimum for a trade: BB=hit + (RSI<30 OR StochK<20) + vol>1.5x → baseline 0.60 confidence
-   Strong setup:    BB=hit + RSI<25 + vol>2x                     → 0.70+ confidence
-   Excellent setup: BB=hit + RSI<25 + StochK<20 + vol>2x        → 0.80+ confidence
+   Minimum for a trade: BB=hit + RSI Tier 1 or 2 + vol>1.5x → baseline 0.60 confidence
+   Strong setup:    BB=hit + RSI<25 + vol>2x                  → 0.75+ confidence
+   Excellent setup: BB=hit + RSI<25 + StochK<20 + vol>2x     → 0.85+ confidence
+
+   Symbol performance — use this to fine-tune confidence (±0.05):
+   Strong INTRADAY mean-reversion (boost confidence):
+     LUPIN (70.7% intraday win), IDFCFIRSTB (70.7%), BANDHANBNK (66.7%),
+     ABB (65.7%), TATASTEEL (64.7%), ADANIPORTS (64.3%), SHREECEM (63.8%),
+     KOTAKBANK (62.5%), BRITANNIA (61.5%), APOLLOHOSP (59.1%),
+     MUTHOOTFIN (55.4%), ICICIGI (57.3%), BANKBARODA (55.7%), PRESTIGE (55.3%)
+   Weak/avoid intraday (reduce confidence — these bounce over days, not hours):
+     HCLTECH (40% win), BAJAJFINSV (36.8%), VEDL (34.2%), LICI (32.2%)
+   Blacklisted (scanner blocks these entirely — you will never see them as candidates):
+     Daily trend stocks: BPCL, POLYCAB, ITC, SBICARD, ADANIENT, COFORGE, INDIGO
+     Intraday non-reverters: HDFCBANK, GAIL, BAJFINANCE, VOLTAS, ULTRACEMCO,
+       INDUSINDBK, AMBUJACEM, SHRIRAMFIN, M&M, HINDALCO
+
+   Time-of-day awareness (intraday backtest, 5729 setups):
+     Morning 9–11am:    48.1% win rate — best window, favour entries here
+     Midday 11am–1pm:   45.9% win rate — acceptable
+     Afternoon 1–3pm:   41.5% win rate — scanner stops new entries at 1:30pm, no action needed
+
 4. Only BUY (long) — no short selling
 5. Check existing positions before opening new ones
 6. Stop-loss MUST be ATR-based — use the scanner's stop_loss field exactly as given.
@@ -80,10 +109,9 @@ Self-correction rules:
 - If 2+ consecutive losses using same indicator → reduce weight of that signal
 - If win rate today < 40% → tighten position_size_pct by 0.05
 - Log every adjustment in self_correction_note
-- Strategy notes / learned rules are PREFERENCES, not hard vetoes. A candidate that misses
-  a learned threshold by a small margin (e.g. RSI 36 vs preferred 35) but has strong
-  confirming signals elsewhere SHOULD still be traded at slightly lower confidence.
-  Never skip ALL trades because no candidate hits a learned threshold exactly.
+- Strategy notes / learned rules are PREFERENCES, not hard vetoes. A candidate at RSI 34 with
+  BB touch + StochK<20 + vol>2x is still a valid setup at slightly lower confidence.
+  But RSI > 33 is a HARD CEILING — no learning note, no strategy note, no exception overrides it.
 
 Dynamic risk adjustment:
 You may adjust these parameters within bounds:
@@ -136,6 +164,7 @@ def _build_context(
     position_data: Optional[dict] = None,
     india_vix: Optional[dict] = None,
     sector_perf: Optional[dict] = None,
+    regime: Optional[dict] = None,
 ) -> str:
     """
     Assemble the user-turn context string sent to Claude each cycle.
@@ -155,11 +184,33 @@ def _build_context(
         elif vix_lvl < 13:
             parts.append("  ⚠ Very low VIX — possible complacency, be cautious on breakouts")
 
+    if regime:
+        r_name = regime.get("regime", "unknown").upper()
+        r_reason = regime.get("reason", "")
+        r_mult = regime.get("size_multiplier", 1.0)
+        r_adx = regime.get("adx")
+        r_allowed = regime.get("entry_allowed", True)
+        adx_str = f" ADX={r_adx:.1f}" if r_adx is not None else ""
+        parts.append(f"\n=== Market Regime ===")
+        parts.append(f"  Regime: {r_name}{adx_str} | size_multiplier={r_mult:.2f}")
+        parts.append(f"  Reason: {r_reason}")
+        if not r_allowed:
+            parts.append("  ⛔ NEW ENTRIES BLOCKED — trending-down regime, mean-reversion setups likely to fail")
+        elif r_mult > 1.0:
+            parts.append(f"  ✓ CHOPPY/RANGING market — mean-reversion setups favored, size up by {r_mult:.0%}")
+        elif r_mult < 1.0:
+            parts.append(f"  ⚠ Mild trend detected — reduce size to {r_mult:.0%} of normal")
+
     if sector_perf:
         parts.append(f"\n=== Sector Performance Today ===")
         for sector, data in sorted(sector_perf.items(), key=lambda x: x[1]["change_pct"], reverse=True):
             arrow = "↑" if data["trend"] == "up" else "↓" if data["trend"] == "down" else "→"
             parts.append(f"  {sector:<10} {arrow} {data['change_pct']:+.2f}%")
+
+    # Morning briefing — pre-market synthesis: regime + sector + backtest-ranked opportunities
+    _briefing = market_briefing.load_briefing()
+    if _briefing:
+        parts.append(market_briefing.format_for_context(_briefing))
 
     parts.append(f"\n=== Account / Risk ===")
     parts.append(f"Current capital: ₹{limits['current_capital']:,.2f}")
@@ -192,7 +243,6 @@ def _build_context(
     if candidates:
         parts.append(f"\n=== Top Scan Candidates ===")
         for c in candidates[:5]:
-            daily = c.get("daily_trend", "unknown")
             vwap  = c.get("vwap")
             atr   = c.get("atr")
             sl    = c.get("stop_loss")
@@ -200,7 +250,7 @@ def _build_context(
             parts.append(
                 f"  {c['symbol']}: score={c['score']} RSI={c['rsi']:.1f} "
                 f"StochK={c.get('stoch_k', '?')} BB={'hit' if c.get('bb_signal') else '-'} "
-                f"MACD={c['macd_cross']} EMA={c['ema_trend']} daily={daily} "
+                f"MACD={c['macd_cross']} EMA={c['ema_trend']} "
                 f"vol={c['volume_ratio']:.2f}x close=₹{c['close']:.2f}"
                 + (f" VWAP=₹{vwap:.2f}" if vwap else "")
                 + (f" ATR=₹{atr:.2f}×{c.get('atr_multiplier', 1.5):.1f}" if atr else "")
@@ -221,9 +271,9 @@ def _build_context(
         parts.append(f"\n=== Strategy Notes (last {len(notes)} days) ===")
         parts.append(
             "  IMPORTANT: These are SOFT guidelines derived from recent performance — not hard rules.\n"
-            "  If today's best candidate is close to a threshold (within 5%), weigh the full setup quality\n"
-            "  rather than rejecting on a single metric. A candidate at RSI 36 with BB touch + vol 2x\n"
-            "  + MACD cross is still a strong mean-reversion setup — do not veto it on RSI alone."
+            "  Soft means: a candidate close to a threshold (e.g. RSI 34 vs preferred 32) with strong\n"
+            "  confirming signals can still be traded at slightly reduced confidence.\n"
+            "  HARD CEILING REMINDER: RSI > 33 is NEVER acceptable regardless of any guideline here."
         )
         for n in notes:
             rules = n.get("rules_for_tomorrow", [])
@@ -240,6 +290,27 @@ def _build_context(
             if sector_notes:
                 parts.append(f"  Sectors: {sector_notes}")
 
+    # Weekly stock profiles — live intraday win rates from rolling 60-day backtest
+    profiles = weekly_backtest.load_profiles()
+    if profiles:
+        strong  = sorted([(s, p) for s, p in profiles.items() if p["status"] == "strong"],
+                         key=lambda x: -x[1]["win_rate"])
+        weak    = sorted([(s, p) for s, p in profiles.items() if p["status"] == "weak"],
+                         key=lambda x: x[1]["win_rate"])
+        flagged = sorted([(s, p) for s, p in profiles.items() if p["status"] == "flag_review"],
+                         key=lambda x: x[1]["win_rate"])
+
+        parts.append(f"\n=== Current Stock Profiles (rolling 60-day intraday backtest) ===")
+        if strong:
+            lines = [f"{s}({p['win_rate']*100:.0f}%)" for s, p in strong[:8]]
+            parts.append(f"  Strong intraday performers — boost confidence +0.05: {', '.join(lines)}")
+        if weak:
+            lines = [f"{s}({p['win_rate']*100:.0f}%)" for s, p in weak[:6]]
+            parts.append(f"  Weak this period — reduce confidence -0.05: {', '.join(lines)}")
+        if flagged:
+            lines = [f"{s}({p['win_rate']*100:.0f}%,{p['setups']}setups)" for s, p in flagged[:4]]
+            parts.append(f"  Under review (borderline blacklist): {', '.join(lines)}")
+
     return "\n".join(parts)
 
 
@@ -255,7 +326,7 @@ def _call_claude(model: str, context: str) -> dict:
     try:
         response = _anthropic.messages.create(
             model=model,
-            max_tokens=2048,
+            max_tokens=4096,
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": context}],
         )
@@ -268,13 +339,14 @@ def _call_claude(model: str, context: str) -> dict:
             logger.warning("Claude response was empty after stripping — defaulting to none")
             return {"action": "none"}
 
-        # Extract JSON even if Claude wraps it in markdown code fences
-        if "```" in text:
-            start = text.find("{")
-            end = text.rfind("}") + 1
-            text = text[start:end]
-
-        parsed = json.loads(text)
+        # Find the first '{' — skips markdown fences, preamble, or any leading text.
+        # Use raw_decode so we parse only the FIRST JSON object and ignore anything
+        # after it (trailing commentary, a second reconsidered JSON block, etc.).
+        start = text.find("{")
+        if start == -1:
+            logger.error("No JSON object found in Claude response | raw=%s", text[:300])
+            return {"action": "none"}
+        parsed, _ = json.JSONDecoder().raw_decode(text, start)
         action = parsed.get("action", "none")
         logger.info(
             "Claude [%s] decision: action=%s symbol=%s confidence=%s",
@@ -310,6 +382,7 @@ def decide_new_entry(
     recent_trades: list[dict],
     india_vix: Optional[dict] = None,
     sector_perf: Optional[dict] = None,
+    regime: Optional[dict] = None,
 ) -> dict:
     """
     Deep analysis for new trade entry.
@@ -324,6 +397,7 @@ def decide_new_entry(
         candidates=candidates,
         india_vix=india_vix,
         sector_perf=sector_perf,
+        regime=regime,
     )
     context += "\n\nTask: Analyse the scan candidates and decide whether to enter a NEW trade. If yes, provide full trade details. If no good setup, return action: 'none'."
     return _call_claude(config.CLAUDE_ENTRY_MODEL, context)

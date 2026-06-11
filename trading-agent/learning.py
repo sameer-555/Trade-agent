@@ -279,21 +279,19 @@ def run_daily_learning() -> Optional[dict]:
     try:
         response = _anthropic.messages.create(
             model=config.CLAUDE_ROUTINE_MODEL,
-            max_tokens=2048,
+            max_tokens=4096,
             system=LEARNING_PROMPT,
             messages=[{"role": "user", "content": user_message}],
         )
         text = response.content[0].text.strip()
 
-        # Strip markdown code fences if present
-        if "```" in text:
-            start = text.find("{")
-            end = text.rfind("}") + 1
-            text = text[start:end]
-        elif text.startswith("{"):
-            # Ensure we only take content up to the last closing brace
-            end = text.rfind("}") + 1
-            text = text[:end]
+        # Extract JSON — handle markdown fences and stray text
+        start = text.find("{")
+        end = text.rfind("}") + 1
+        if start == -1 or end == 0:
+            logger.error("Learning: no JSON object found in response")
+            return None
+        text = text[start:end]
 
         lessons: dict = json.loads(text)
         lessons["date"] = today_str

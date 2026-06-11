@@ -21,6 +21,7 @@ from anthropic import Anthropic
 import config
 
 logger = logging.getLogger(__name__)
+_anthropic = Anthropic()
 
 CHAT_HISTORY_FILE = "chat_history.json"
 RUNTIME_OVERRIDES_FILE = "runtime_overrides.json"
@@ -65,7 +66,6 @@ Adjustable parameters:
   per_trade_stop_loss_pct  float 0.01–0.04
   min_entry_confidence     float 0.40–0.80
   paused                   bool
-  dry_run_capital          float (paper capital amount in ₹)
 
 Keep replies concise. Use plain text (no HTML). Format money as ₹X,XXX.XX.
 """
@@ -120,7 +120,7 @@ TOOLS = [
                     "description": (
                         "Parameter name: max_open_positions, position_size_pct, "
                         "daily_loss_limit_pct, per_trade_stop_loss_pct, "
-                        "min_entry_confidence, paused, dry_run_capital"
+                        "min_entry_confidence, paused"
                     ),
                 },
                 "value": {
@@ -302,14 +302,10 @@ def _tool_update_param(param: str, value: Any) -> str:
             v = bool(value)
             _al.set_paused(v)
             saved_val = v
-        elif param == "dry_run_capital":
-            v = float(value)
-            config.DRY_RUN_CAPITAL = v
-            saved_val = v
         else:
             return (
                 f"Error: unknown param '{param}'. "
-                f"Supported: {sorted(_RISK_KEYS | {'min_entry_confidence', 'paused', 'dry_run_capital'})}"
+                f"Supported: {sorted(_RISK_KEYS | {'min_entry_confidence', 'paused'})}"
             )
 
         # Persist to runtime_overrides.json
@@ -369,11 +365,10 @@ def _process_message(chat_id: str, text: str) -> str:
     messages: list[dict] = list(_trim_history(history.get(chat_id, [])))
     messages.append({"role": "user", "content": text})
 
-    client = Anthropic()
     final_text = "Sorry, I could not complete that request. Please try again."
 
     for _ in range(10):  # safety cap: max 10 tool-call rounds per turn
-        response = client.messages.create(
+        response = _anthropic.messages.create(
             model=config.CLAUDE_ROUTINE_MODEL,
             max_tokens=2048,
             system=SYSTEM_PROMPT,

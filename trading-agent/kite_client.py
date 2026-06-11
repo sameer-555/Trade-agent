@@ -350,15 +350,21 @@ class KiteClient:
             logger.warning("Could not load token cache: %s", exc)
             return False
 
-    def load_instruments(self, exchange: str = "NSE") -> None:
+    def load_instruments(self, exchange: str = "NSE", cache_only: bool = False) -> None:
         """
         Fetch instrument tokens and build the symbol → token cache.
         Loads from disk cache if already fetched today (avoids 50 API calls on restart).
         Primary: get_instruments (bulk fetch for whole exchange).
         Fallback: search_instruments per symbol (when bulk tool is unavailable).
+
+        cache_only=True: only attempt disk cache, skip network fetch if stale.
+        Use this at startup outside market hours; pass False for the 9:10am morning reset.
         """
         if self._load_token_cache():
             return  # already have today's tokens
+        if cache_only:
+            logger.info("Instrument token cache is stale — will refresh at morning reset (9:10am IST)")
+            return
 
         try:
             result = self._call("get_instruments", {"exchange": exchange})
@@ -483,10 +489,15 @@ class KiteClient:
 
     def get_portfolio(self) -> dict:
         result = self._call("get_positions", {})
-        # Kite MCP may return a list of positions directly or a dict with 'net'/'day' keys
         if isinstance(result, list):
             return {"net": result, "day": []}
-        return self._as_dict(result, "get_positions")
+        if isinstance(result, dict):
+            return result
+        # Kite returned a string or None — treat as a connection problem so
+        # the cycle's KiteConnectionError handler can fall back to journal data.
+        raise KiteConnectionError(
+            f"get_positions returned unexpected type {type(result).__name__}: {str(result)[:200]}"
+        )
 
     def get_margins(self) -> dict:
         return self._as_dict(self._call("get_margins", {"segment": "equity"}), "get_margins")
@@ -495,6 +506,23 @@ class KiteClient:
         return self._as_dict(
             self._call("get_quote", {"instruments": [f"{exchange}:{symbol}"]}), "get_quote"
         )
+
+    def get_quotes(self, symbols: list[str], exchange: str = "NSE") -> dict[str, float]:
+        """Batch-fetch LTPs for multiple symbols in a single MCP call."""
+        if not symbols:
+            return {}
+        instruments = [f"{exchange}:{s}" for s in symbols]
+        try:
+            result = self._as_dict(
+                self._call("get_quote", {"instruments": instruments}), "get_quote"
+            )
+            return {
+                s: float(result.get(f"{exchange}:{s}", {}).get("last_price", 0) or 0)
+                for s in symbols
+            }
+        except Exception as exc:
+            logger.warning("get_quotes batch failed (%d symbols): %s", len(symbols), exc)
+            return {}
 
     def get_orders(self) -> list[dict]:
         return self._as_list(self._call("get_orders", {}), "orders", "get_orders")
