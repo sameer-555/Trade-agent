@@ -27,8 +27,17 @@ DAILY_LOSS_LIMIT_PCT: float = 0.10        # 10 % of capital
 MAX_POSITION_SIZE_PCT: float = 0.25       # 25 % of capital per trade
 PER_TRADE_STOP_LOSS_PCT: float = 0.02     # 2 % per-trade SL
 
+# Weekly drawdown circuit breaker — multi-day survival hygiene.
+# Even if daily limits never breach, a slow bleed of 3% × 5 days = 15% can wipe
+# out a month of gains. Pause for WEEKLY_DRAWDOWN_PAUSE_DAYS if 5-day rolling
+# loss exceeds WEEKLY_DRAWDOWN_LIMIT_PCT of capital.
+WEEKLY_DRAWDOWN_LIMIT_PCT: float = 0.15   # 15% over 5 trading days
+WEEKLY_DRAWDOWN_LOOKBACK: int = 5
+WEEKLY_DRAWDOWN_PAUSE_DAYS: int = 7
+
 MAX_OPEN_POSITIONS: int = 4
-MAX_POSITIONS_PER_SECTOR: int = 5   # allow up to 5 concurrent positions in the same sector
+MAX_POSITIONS_PER_SECTOR: int = 2   # tightened 2026-06-10 — was 5, no real correlation control
+                                    # 5 PSU banks in a banking sell-off = one giant correlated trade
 
 # ---------------------------------------------------------------------------
 # Market data
@@ -80,6 +89,46 @@ MARKET_CLOSE: str = "15:15"
 SQUAREOFF_TIME: str = "15:00"
 
 # ---------------------------------------------------------------------------
+# Entry-window blackouts — refuse new entries in low-edge windows.
+# Existing trades and exits are NOT affected; only new entries blocked.
+#
+# Data: cleaned journal as of 2026-06-10:
+#   11:15-12:14 IST → 17 trades, 18% WR, -₹61/trade  ← worst window
+#   12:45-13:14    → 9 trades, 56% WR but high variance
+#   Thursday afternoons → F&O expiry gamma rebalancing whipsaws mean reversion
+# ---------------------------------------------------------------------------
+LUNCH_BLACKOUT_START: str = "11:30"   # IST — no new entries until LUNCH_BLACKOUT_END
+LUNCH_BLACKOUT_END:   str = "12:45"
+
+# Thursday-only extended blackout (after this time, no new entries).
+# NSE Nifty/BankNifty weekly contracts expire Thursday 15:30 IST;
+# pinning + gamma rebalancing make intraday mean reversion unreliable post-noon.
+THURSDAY_EXPIRY_CUTOFF: str = "12:30"
+
+# Hard VIX veto on new entries.
+# Audit (2026-06-10): previous threshold of 25 was too lax — high-VIX sessions
+# tend to gap through SLs and invalidate bounce theses faster than mean reversion
+# can capture. 22 catches the danger zone before chaos sets in.
+VIX_ENTRY_BLOCK_LEVEL: float = 22.0
+
+# Calendar-based event blackouts — JSON file checked each cycle.
+# When today matches a blackout entry: full_day blocks all entries,
+# afternoon blocks entries after EVENT_AFTERNOON_CUTOFF.
+EVENT_CALENDAR_FILE: str = "event_calendar.json"
+EVENT_AFTERNOON_CUTOFF: str = "12:00"   # IST
+
+# ---------------------------------------------------------------------------
+# DRY_RUN slippage — keep paper P&L honest by mimicking real-market fill cost.
+# Calibrated against Zerodha NSE intraday observations on ₹50k-class orders:
+#   BUY  fills ~3-5 bps above LTP (cross the ask)
+#   SELL fills ~3-5 bps below LTP (cross the bid)
+#   SL-M sell can be 5-10 bps worse than trigger on a gap
+# Without this, DRY_RUN P&L overstates live readiness by ~₹40-80 per round trip.
+# ---------------------------------------------------------------------------
+DRY_RUN_SLIPPAGE_BPS: float = 5.0       # market orders — 0.05% adverse
+DRY_RUN_SLM_SLIPPAGE_BPS: float = 8.0   # stop-loss triggers — worse, gap-driven
+
+# ---------------------------------------------------------------------------
 # Agent-adjustable parameters (Claude may override within bounds below)
 # These are the *current session* values; reset to defaults each morning.
 # ---------------------------------------------------------------------------
@@ -106,13 +155,62 @@ HARD_LIMITS: dict = {
 }
 
 # ---------------------------------------------------------------------------
-# Trailing stop loss
+# ORB (Opening Range Breakout) strategy parameters
 # ---------------------------------------------------------------------------
-TRAILING_SL_PCT: float = 0.015          # trail SL 1.5% below current price
-TRAILING_SL_ACTIVATION_PCT: float = 0.005  # only start trailing once trade is +0.5% up
+ORB_RANGE_MINUTES: int = 30             # opening range window (9:15–9:44 IST)
+ORB_MIN_RANGE_WIDTH_PCT: float = 0.30   # skip if range < 0.3% of price (choppy open)
+ORB_MIN_VOLUME_RATIO: float = 1.5       # breakout candle must have ≥ 1.5× avg volume
+ORB_MAX_RSI: float = 70.0              # don't chase if RSI already > 70
+ORB_ENTRY_CUTOFF_HOUR: int = 12        # no new ORB entries after noon
+ORB_BLACKLIST: set = set()             # populated after backtesting; empty = all universe eligible
 
-# Partial profit booking
-PARTIAL_PROFIT_RR: float = 1.5          # book 50% when unrealised gain = 1.5× initial risk
+# ---------------------------------------------------------------------------
+# Day classification — determines which strategy runs each session
+# ---------------------------------------------------------------------------
+DAY_TYPE_GAP_TREND_PTS: float = 70.0   # overnight Nifty gap > 70pts → trend signal
+DAY_TYPE_VIX_TREND: float = 18.0       # VIX > 18 → trend signal
+DAY_TYPE_ADX_TREND: float = 30.0       # ADX > 30 at open → trend signal
+
+# ---------------------------------------------------------------------------
+# Reward-to-risk model — rebuilt 2026-06-10 after audit found R:R=1:1 → no edge
+#
+# Two-phase MR exit:
+#   Phase 1 (entry → +1R):  full position, SL at initial level
+#   Phase 2 (after partial): half position runs to target with breakeven SL → trail
+#
+# Expected payoff per trade @ assumed 38% WR / 12% reach-target / 26% partial only:
+#   38% × (partial 1R + runner trail ≈ 1.5R weighted) → +~1.75R
+#   62% × -1R full stop
+#   Net: ~-0.05R, still negative — but signal-quality fixes (#4+) push WR to 45%+
+# ---------------------------------------------------------------------------
+TARGET_RR: float = 2.5                  # MR hard target = entry + 2.5 × SL distance
+PARTIAL_PROFIT_RR: float = 1.0          # book 50% at +1R (was 1.5 — too late, capped winners)
+MIN_SL_DISTANCE_PCT: float = 0.003      # skip setup if SL closer than 0.3% (intraday noise)
+
+# ---------------------------------------------------------------------------
+# Tier-based position sizing (data-driven, intraday-corrected)
+#
+# Original 3-day backtest suggested Tier 1 (RSI<25) was strongest. But the live
+# intraday journal (n=26 with RSI signals as of 2026-06-10) showed the OPPOSITE:
+#
+#   Tier 1 RSI<25   : 7 trades, 29% WR, -₹247/trade  ← falling-knife zone
+#   Tier 2 RSI 25-30: 12 trades, 42% WR, +₹8/trade   ← only profitable band
+#   Tier 3 RSI 30-33: 7 trades, 29% WR, -₹90/trade   ← marginal
+#
+# Reason: 3-day backtest exits give time for bounces; intraday catches the
+# capitulation phase BEFORE the reversal. Extreme oversold = knife-catching.
+#
+# These multipliers stack with regime_mult; HARD_LIMITS clamps at 35%.
+# Sample sizes are small — revisit after 100+ trades per tier.
+# ---------------------------------------------------------------------------
+TIER_SIZE_MULT_T1: float = 0.75   # RSI < 25  — DOWNSIZE: live capitulation risk
+TIER_SIZE_MULT_T2: float = 1.25   # RSI 25-30 — UPSIZE: only profitable band
+TIER_SIZE_MULT_T3: float = 0.50   # RSI 30-33 — DOWNSIZE: marginal in both samples
+
+# Trailing stop loss
+TRAILING_SL_PCT: float = 0.015           # ORB trail: 1.5% below current price
+TRAILING_SL_ATR_MULT: float = 1.0        # MR trail: 1.0× ATR (was 0.5 — too tight, knocked out winners)
+TRAILING_SL_ACTIVATION_RR: float = 1.0   # activate trail only at +1R (was +0.5% absolute)
 
 # ---------------------------------------------------------------------------
 # Kite MCP endpoint
@@ -177,7 +275,7 @@ STOCK_UNIVERSE: list[str] = [
 # Claude model IDs
 # ---------------------------------------------------------------------------
 CLAUDE_ROUTINE_MODEL: str = "claude-sonnet-4-6"  # Telegram agent, learning, hold/exit
-CLAUDE_ENTRY_MODEL: str = "claude-opus-4-7"     # new trade entry decisions
+CLAUDE_ENTRY_MODEL: str = "claude-sonnet-4-6"   # new trade entry decisions
 
 # ---------------------------------------------------------------------------
 # Daily profit target — stop new entries once hit, protect the gain

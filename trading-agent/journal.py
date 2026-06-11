@@ -39,6 +39,9 @@ def _migrate_db(conn: sqlite3.Connection) -> None:
         "current_sl_price": "ALTER TABLE trades ADD COLUMN current_sl_price REAL",
         "partial_booked":   "ALTER TABLE trades ADD COLUMN partial_booked INTEGER DEFAULT 0",
         "entry_signals":    "ALTER TABLE trades ADD COLUMN entry_signals TEXT",
+        "partial_pnl":      "ALTER TABLE trades ADD COLUMN partial_pnl REAL DEFAULT 0",
+        "atr":              "ALTER TABLE trades ADD COLUMN atr REAL",
+        "strategy_type":    "ALTER TABLE trades ADD COLUMN strategy_type TEXT DEFAULT 'mr'",
     }
     for col, sql in migrations.items():
         if col not in existing:
@@ -96,12 +99,14 @@ def log_trade(trade_data: dict[str, Any]) -> int:
                 timestamp, symbol, action, quantity,
                 entry_price, stop_loss, target, trade_type,
                 reasoning, confidence, self_correction_note,
-                kite_order_id, kite_sl_order_id, status
+                kite_order_id, kite_sl_order_id, status,
+                atr, strategy_type
             ) VALUES (
                 :timestamp, :symbol, :action, :quantity,
                 :entry_price, :stop_loss, :target, :trade_type,
                 :reasoning, :confidence, :self_correction_note,
-                :kite_order_id, :kite_sl_order_id, 'open'
+                :kite_order_id, :kite_sl_order_id, 'open',
+                :atr, :strategy_type
             )
         """, {
             "timestamp": trade_data.get("timestamp", now_ist),
@@ -117,6 +122,8 @@ def log_trade(trade_data: dict[str, Any]) -> int:
             "self_correction_note": trade_data.get("self_correction_note", ""),
             "kite_order_id": trade_data.get("kite_order_id", ""),
             "kite_sl_order_id": trade_data.get("kite_sl_order_id", ""),
+            "atr": trade_data.get("atr"),
+            "strategy_type": trade_data.get("strategy_type", "mr"),
         })
         conn.commit()
         row_id = cur.lastrowid
@@ -207,16 +214,19 @@ def update_trailing_sl(kite_order_id: str, new_sl_price: float, new_sl_order_id:
     logger.info("Journal: trailing SL updated order_id=%s new_sl=%.2f", kite_order_id, new_sl_price)
 
 
-def mark_partial_booked(kite_order_id: str, remaining_qty: int) -> None:
-    """Record that 50% has been exited; update remaining quantity."""
+def mark_partial_booked(kite_order_id: str, remaining_qty: int, partial_pnl: float = 0.0) -> None:
+    """Record that 50% has been exited; store partial P&L and update remaining quantity."""
     with _get_conn() as conn:
         conn.execute("""
             UPDATE trades
-            SET partial_booked = 1, quantity = :qty
+            SET partial_booked = 1,
+                quantity       = :qty,
+                partial_pnl    = COALESCE(partial_pnl, 0) + :pnl
             WHERE kite_order_id = :order_id AND status = 'open'
-        """, {"qty": remaining_qty, "order_id": kite_order_id})
+        """, {"qty": remaining_qty, "pnl": partial_pnl, "order_id": kite_order_id})
         conn.commit()
-    logger.info("Journal: partial booking recorded order_id=%s remaining=%d", kite_order_id, remaining_qty)
+    logger.info("Journal: partial booking recorded order_id=%s remaining=%d partial_pnl=%.2f",
+                kite_order_id, remaining_qty, partial_pnl)
 
 
 def update_sl_order_id(kite_order_id: str, kite_sl_order_id: str) -> None:
@@ -292,27 +302,27 @@ def get_daily_summary(target_date: Optional[date] = None) -> dict:
     with _get_conn() as conn:
         row = conn.execute("""
             SELECT
-                COUNT(*)                              AS total,
-                SUM(CASE WHEN outcome_pnl > 0 THEN 1 ELSE 0 END) AS wins,
-                SUM(CASE WHEN outcome_pnl < 0 THEN 1 ELSE 0 END) AS losses,
-                COALESCE(SUM(outcome_pnl), 0)         AS realized_pnl,
-                MAX(outcome_pnl)                      AS best_pnl,
-                MIN(outcome_pnl)                      AS worst_pnl
+                COUNT(*)  AS total,
+                SUM(CASE WHEN outcome_pnl + COALESCE(partial_pnl, 0) > 0 THEN 1 ELSE 0 END) AS wins,
+                SUM(CASE WHEN outcome_pnl + COALESCE(partial_pnl, 0) < 0 THEN 1 ELSE 0 END) AS losses,
+                COALESCE(SUM(outcome_pnl + COALESCE(partial_pnl, 0)), 0) AS realized_pnl,
+                MAX(outcome_pnl + COALESCE(partial_pnl, 0)) AS best_pnl,
+                MIN(outcome_pnl + COALESCE(partial_pnl, 0)) AS worst_pnl
             FROM trades
             WHERE date(timestamp) = :date AND status = 'closed'
         """, {"date": date_str}).fetchone()
 
-        # best / worst symbols
+        # best / worst symbols (use total P&L including partial bookings)
         best_row = conn.execute("""
-            SELECT symbol, outcome_pnl FROM trades
+            SELECT symbol, outcome_pnl + COALESCE(partial_pnl, 0) AS total_pnl FROM trades
             WHERE date(timestamp) = :date AND status = 'closed'
-            ORDER BY outcome_pnl DESC LIMIT 1
+            ORDER BY total_pnl DESC LIMIT 1
         """, {"date": date_str}).fetchone()
 
         worst_row = conn.execute("""
-            SELECT symbol, outcome_pnl FROM trades
+            SELECT symbol, outcome_pnl + COALESCE(partial_pnl, 0) AS total_pnl FROM trades
             WHERE date(timestamp) = :date AND status = 'closed'
-            ORDER BY outcome_pnl ASC LIMIT 1
+            ORDER BY total_pnl ASC LIMIT 1
         """, {"date": date_str}).fetchone()
 
         notes_rows = conn.execute("""
@@ -330,7 +340,7 @@ def get_daily_summary(target_date: Optional[date] = None) -> dict:
         "wins": row["wins"] or 0,
         "losses": row["losses"] or 0,
         "realized_pnl": row["realized_pnl"] or 0.0,
-        "best_trade": {"symbol": best_row["symbol"], "pnl": best_row["outcome_pnl"]} if best_row else None,
-        "worst_trade": {"symbol": worst_row["symbol"], "pnl": worst_row["outcome_pnl"]} if worst_row else None,
+        "best_trade": {"symbol": best_row["symbol"], "pnl": best_row["total_pnl"]} if best_row else None,
+        "worst_trade": {"symbol": worst_row["symbol"], "pnl": worst_row["total_pnl"]} if worst_row else None,
         "self_correction_notes": notes,
     }

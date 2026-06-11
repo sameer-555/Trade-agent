@@ -143,7 +143,7 @@ def _build_trade_summary(trades: list[dict]) -> str:
 _SIGNAL_WEIGHTS_FILE = Path("signal_weights.json")
 _ALL_SIGNALS = [
     "bb_touch", "stoch_crossover", "stoch_oversold",
-    "rsi_lt30", "rsi_30_40", "rsi_40_45",
+    "rsi_lt25", "rsi_lt30", "rsi_30_40", "rsi_40_45",
     "macd_bullish", "below_vwap", "ema_bullish",
     "vol_gt2x", "vol_1_5_2x", "daily_bullish",
 ]
@@ -160,7 +160,8 @@ def _signal_present(signals: dict, name: str) -> bool:
         "bb_touch":        bool(signals.get("bb", False)),
         "stoch_crossover": bool(signals.get("stoch_cross", False)),
         "stoch_oversold":  stoch_k < 20 and not signals.get("stoch_cross", False),
-        "rsi_lt30":        rsi < 30,
+        "rsi_lt25":        rsi < 25,
+        "rsi_lt30":        25 <= rsi < 30,
         "rsi_30_40":       30 <= rsi < 40,
         "rsi_40_45":       40 <= rsi < 45,
         "macd_bullish":    bool(signals.get("macd_bull", False)),
@@ -345,3 +346,106 @@ def _build_rolling_context(notes: list[dict]) -> str:
             f"Rules set: {rules or 'none'}"
         )
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# R:R health metrics — validates fix #3 (1R partial / 2.5R target)
+# ---------------------------------------------------------------------------
+#
+# We can't see intraday bar peaks, so we infer +1R touch from:
+#   partial_booked=1 → definitely touched +1R (partial fires at +1R)
+#   OR exit_price >= entry + (entry - stop_loss) → exited at or above +1R
+#
+# Runner reached target: among partial-booked trades, was the runner's final
+# exit_price >= target (which is set to entry + 2.5R for new model trades)?
+#
+# These two numbers tell us whether fix #3's assumptions hold up live.
+# Healthy target: ≥25% reach +1R, ≥35% of runners hit 2.5R.
+
+
+def compute_rr_health(lookback_n: int = 20) -> dict:
+    """
+    Compute R:R execution metrics over the last N closed trades and all-time.
+
+    Returns:
+        {
+          "recent": {"sample": N, "pct_1r": float, "pct_target": float, "n_with_runner": int},
+          "alltime": same keys,
+        }
+    Values are percentages (0-100). Returns zeros for empty samples.
+    """
+    import sqlite3
+    conn = sqlite3.connect(config.DB_FILE)
+    conn.row_factory = sqlite3.Row
+
+    base_query = """
+        SELECT entry_price, stop_loss, target, exit_price, partial_booked
+        FROM trades
+        WHERE status = 'closed'
+          AND action = 'buy'
+          AND entry_price IS NOT NULL
+          AND stop_loss IS NOT NULL
+          AND exit_price IS NOT NULL
+          AND stop_loss < entry_price
+        ORDER BY timestamp DESC
+    """
+
+    def stats(rows) -> dict:
+        if not rows:
+            return {"sample": 0, "pct_1r": 0.0, "pct_target": 0.0, "n_with_runner": 0}
+
+        touched_1r = 0
+        with_runner = 0
+        runner_hit_target = 0
+
+        for r in rows:
+            e   = float(r["entry_price"])
+            s   = float(r["stop_loss"])
+            x   = float(r["exit_price"])
+            tgt = float(r["target"] or 0)
+            partial = bool(r["partial_booked"])
+            risk = e - s
+
+            if partial or (risk > 0 and x >= e + risk):
+                touched_1r += 1
+
+            if partial:
+                with_runner += 1
+                if tgt > 0 and x >= tgt:
+                    runner_hit_target += 1
+
+        n = len(rows)
+        return {
+            "sample":         n,
+            "pct_1r":         round(100.0 * touched_1r / n, 1),
+            "pct_target":     round(100.0 * runner_hit_target / with_runner, 1) if with_runner else 0.0,
+            "n_with_runner":  with_runner,
+        }
+
+    recent_rows  = conn.execute(base_query + " LIMIT ?", (lookback_n,)).fetchall()
+    alltime_rows = conn.execute(base_query).fetchall()
+    conn.close()
+
+    return {
+        "recent":  stats(recent_rows),
+        "alltime": stats(alltime_rows),
+    }
+
+
+def format_rr_health_block(metrics: dict) -> str:
+    """Format the dict from compute_rr_health() into a 2-line HTML block."""
+    r = metrics.get("recent", {})
+    a = metrics.get("alltime", {})
+
+    if r.get("sample", 0) == 0:
+        return "📊 R:R health: no closed trades yet"
+
+    icon_1r     = "🟢" if r["pct_1r"]     >= 25 else "🟡" if r["pct_1r"]     >= 15 else "🔴"
+    icon_target = "🟢" if r["pct_target"] >= 35 else "🟡" if r["pct_target"] >= 20 else "🔴"
+
+    return (
+        f"{icon_1r} +1R reached: <b>{r['pct_1r']:.0f}%</b> "
+        f"(last {r['sample']}, all-time {a.get('pct_1r', 0):.0f}%)\n"
+        f"{icon_target} Runners → 2.5R target: <b>{r['pct_target']:.0f}%</b> "
+        f"(of {r['n_with_runner']} partials, all-time {a.get('pct_target', 0):.0f}%)"
+    )

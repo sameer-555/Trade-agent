@@ -384,7 +384,12 @@ class KiteClient:
         except KiteConnectionError as exc:
             if "not found" in str(exc).lower():
                 logger.info("get_instruments unavailable — falling back to search_instruments per symbol")
-                self._load_instruments_via_search(config.STOCK_UNIVERSE)
+                try:
+                    import market_scanner
+                    preload_syms = market_scanner.get_active_universe()
+                except Exception:
+                    preload_syms = config.STOCK_UNIVERSE
+                self._load_instruments_via_search(preload_syms)
             else:
                 logger.warning("load_instruments failed (%s): %s", exchange, exc)
         except Exception as exc:
@@ -504,7 +509,7 @@ class KiteClient:
 
     def get_quote(self, symbol: str, exchange: str = "NSE") -> dict:
         return self._as_dict(
-            self._call("get_quote", {"instruments": [f"{exchange}:{symbol}"]}), "get_quote"
+            self._call("get_quotes", {"instruments": [f"{exchange}:{symbol}"]}), "get_quotes"
         )
 
     def get_quotes(self, symbols: list[str], exchange: str = "NSE") -> dict[str, float]:
@@ -513,13 +518,22 @@ class KiteClient:
             return {}
         instruments = [f"{exchange}:{s}" for s in symbols]
         try:
-            result = self._as_dict(
-                self._call("get_quote", {"instruments": instruments}), "get_quote"
-            )
-            return {
-                s: float(result.get(f"{exchange}:{s}", {}).get("last_price", 0) or 0)
-                for s in symbols
-            }
+            # Use get_ltp — lightweight endpoint that returns only last traded price.
+            result = self._call("get_ltp", {"instruments": instruments})
+            if not isinstance(result, dict):
+                result = {}
+            out = {}
+            for s in symbols:
+                val = result.get(f"{exchange}:{s}")
+                if isinstance(val, dict):
+                    price = float(val.get("last_price", 0) or 0)
+                elif isinstance(val, (int, float)):
+                    price = float(val)
+                else:
+                    price = 0.0
+                if price > 0:
+                    out[s] = price
+            return out
         except Exception as exc:
             logger.warning("get_quotes batch failed (%d symbols): %s", len(symbols), exc)
             return {}

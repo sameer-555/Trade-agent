@@ -47,19 +47,25 @@ This strategy works AGAINST the short-term trend by design. A bearish EMA and ne
 trend are NORMAL context for these setups — they explain WHY the stock is oversold, not a reason to avoid it.
 
 Decision framework per cycle:
-1. Check India VIX — if >= 20 reduce size, if >= 25 don't enter new trades
+1. Check India VIX — if >= 20 reduce size, if >= 22 don't enter new trades (mechanical gate already blocks)
 2. Nifty 50 trend is for SIZING only — a bearish Nifty does NOT veto entries.
    In a bearish market, oversold mean-reversion setups often produce the best bounces.
 3. Scan candidates: Bollinger lower band touch is the PRIMARY signal.
-   RSI HARD CEILING — NEVER negotiable (validated: 569 setups, 1yr backtest, 101 NSE stocks):
-   - RSI > 33: HARD REJECT. Not negotiable, no exceptions. The scanner already blocks these.
+   RSI HARD CEILING — applies to MEAN-REVERSION candidates only (strategy_type="mr" or unset):
+   - RSI > 33: HARD REJECT for mean reversion. Not negotiable, no exceptions.
      Backtest result: RSI 34–35 avg +0.09% at +3d (net loss after brokerage); RSI 36–37 median -0.40%.
    - RSI ≤ 33: valid entry range — evaluate by tier below.
+   - This ceiling does NOT apply to ORB candidates (strategy_type="orb") — see ORB section below.
 
    RSI quality tiers — directly adjust your confidence:
-   - RSI < 25  (Tier 1): 65.8% win rate, avg +0.91% at +3d → confidence 0.75+ if other criteria met
-   - RSI 25–30 (Tier 2): 51.9% win rate, avg +0.20% at +3d → standard evaluation
-   - RSI 31–33 (Tier 3): 52.6% win rate, avg +0.39% at +3d → needs BB + StochK<20 + vol>1.5x minimum
+   - RSI < 25  (Tier 1): 65.8% WR over +3d BUT only 29% WR INTRADAY (live: 7 trades, -₹247/avg).
+                          Capitulation zone — bounce often takes days. For intraday,
+                          REQUIRE confirmation (RSI rising candle-on-candle + green close > VWAP)
+                          before entering. Default confidence cap: 0.65.
+   - RSI 25–30 (Tier 2): 51.9% WR @ +3d, 42% intraday (live: only profitable band).
+                          PREFERRED tier — standard evaluation, confidence 0.65–0.78.
+   - RSI 31–33 (Tier 3): 52.6% WR @ +3d, 29% intraday — marginal both samples.
+                          Needs BB + StochK<20 + vol>1.5x minimum. Cap confidence at 0.62.
 
    Supporting signals (adjust confidence within tier):
      - StochK < 20: oversold stochastic → +0.10 confidence
@@ -126,6 +132,32 @@ Rules for loosening risk: require 3+ confirming signals.
 Rules for tightening: do freely, no justification needed.
 Changes reset to defaults next morning.
 
+ORB STRATEGY (strategy_type="orb") — Opening Range Breakout:
+These candidates have broken ABOVE their 9:15–9:44 opening range on elevated volume.
+This is a MOMENTUM strategy — the opposite evaluation from mean reversion.
+
+RSI for ORB is momentum confirmation, NOT an oversold signal:
+  - RSI 45–65: ideal momentum zone → baseline confidence 0.65
+  - RSI 40–45 or 65–70: acceptable → confidence 0.60
+  - RSI < 40: weak breakout, likely to fail → confidence 0.55 max
+  - RSI > 70: overbought, high reversal risk → return "none"
+
+Confidence scoring for ORB:
+  Base: 0.60 for any valid ORB setup passing the scanner
+  volume_ratio ≥ 2.5×: +0.15  |  2.0–2.5×: +0.10  |  1.5–2.0×: +0.05
+  EMA bullish (ema20 > ema50): +0.05
+  Price above VWAP: +0.05
+  Opening range width ≥ 1% of price: +0.05
+  Minimum to trade: 0.60
+
+Stop and target: use the scanner's stop_loss and target exactly (stop below range low, target 2× range).
+Do NOT apply the ATR-based MR stop logic to ORB candidates.
+Do NOT require BB lower band touch for ORB — it is irrelevant.
+
+When both MR and ORB candidates are present (mixed day):
+  Compare confidence across strategies. Pick the highest-confidence setup.
+  Never force an entry if neither strategy clears 0.60.
+
 Always respond in this exact JSON format:
 {
   "action": "buy|sell|hold|squareoff|halt|none",
@@ -165,6 +197,7 @@ def _build_context(
     india_vix: Optional[dict] = None,
     sector_perf: Optional[dict] = None,
     regime: Optional[dict] = None,
+    day_type: Optional[str] = None,
 ) -> str:
     """
     Assemble the user-turn context string sent to Claude each cycle.
@@ -183,6 +216,17 @@ def _build_context(
             parts.append("  ⚠ Elevated VIX — widen stops, reduce position size")
         elif vix_lvl < 13:
             parts.append("  ⚠ Very low VIX — possible complacency, be cautious on breakouts")
+
+    if day_type:
+        day_icon = "📈" if day_type == "trend" else "📉" if day_type == "reversion" else "↔️"
+        parts.append(f"\n=== Day Classification ===")
+        parts.append(f"  {day_icon} Day type: {day_type.upper()}")
+        if day_type == "trend":
+            parts.append("  → ORB active (9:45am–noon, 2+ trend signals confirmed) + MR secondary")
+        elif day_type == "mixed":
+            parts.append("  → Mean-reversion only (gap alone is not enough for ORB — needs 2+ trend signals)")
+        else:
+            parts.append("  → Mean-reversion only (BB+RSI strategy)")
 
     if regime:
         r_name = regime.get("regime", "unknown").upper()
@@ -243,19 +287,32 @@ def _build_context(
     if candidates:
         parts.append(f"\n=== Top Scan Candidates ===")
         for c in candidates[:5]:
-            vwap  = c.get("vwap")
-            atr   = c.get("atr")
-            sl    = c.get("stop_loss")
-            tgt   = c.get("target")
-            parts.append(
-                f"  {c['symbol']}: score={c['score']} RSI={c['rsi']:.1f} "
-                f"StochK={c.get('stoch_k', '?')} BB={'hit' if c.get('bb_signal') else '-'} "
-                f"MACD={c['macd_cross']} EMA={c['ema_trend']} "
-                f"vol={c['volume_ratio']:.2f}x close=₹{c['close']:.2f}"
-                + (f" VWAP=₹{vwap:.2f}" if vwap else "")
-                + (f" ATR=₹{atr:.2f}×{c.get('atr_multiplier', 1.5):.1f}" if atr else "")
-                + (f" SL=₹{sl} T=₹{tgt}" if sl and tgt else "")
-            )
+            vwap     = c.get("vwap")
+            atr      = c.get("atr")
+            sl       = c.get("stop_loss")
+            tgt      = c.get("target")
+            strategy = c.get("strategy_type", "mr")
+
+            if strategy == "orb":
+                parts.append(
+                    f"  [ORB] {c['symbol']}: score={c['score']} "
+                    f"RSI={c['rsi']:.1f} vol={c['volume_ratio']:.2f}x "
+                    f"EMA={c['ema_trend']} close=₹{c['close']:.2f}"
+                    + (f" VWAP=₹{vwap:.2f}" if vwap else "")
+                    + f" | range=[₹{c.get('orb_low')}–₹{c.get('orb_high')}]"
+                      f" width={c.get('orb_width_pct', 0):.2f}%"
+                    + (f" SL=₹{sl} T=₹{tgt}" if sl and tgt else "")
+                )
+            else:
+                parts.append(
+                    f"  [MR]  {c['symbol']}: score={c['score']} RSI={c['rsi']:.1f} "
+                    f"StochK={c.get('stoch_k', '?')} BB={'hit' if c.get('bb_signal') else '-'} "
+                    f"MACD={c['macd_cross']} EMA={c['ema_trend']} "
+                    f"vol={c['volume_ratio']:.2f}x close=₹{c['close']:.2f}"
+                    + (f" VWAP=₹{vwap:.2f}" if vwap else "")
+                    + (f" ATR=₹{atr:.2f}×{c.get('atr_multiplier', 1.5):.1f}" if atr else "")
+                    + (f" SL=₹{sl} T=₹{tgt}" if sl and tgt else "")
+                )
 
     parts.append(f"\n=== Last {len(recent_trades)} Journal Entries ===")
     for t in recent_trades:
@@ -383,6 +440,7 @@ def decide_new_entry(
     india_vix: Optional[dict] = None,
     sector_perf: Optional[dict] = None,
     regime: Optional[dict] = None,
+    day_type: Optional[str] = None,
 ) -> dict:
     """
     Deep analysis for new trade entry.
@@ -398,6 +456,7 @@ def decide_new_entry(
         india_vix=india_vix,
         sector_perf=sector_perf,
         regime=regime,
+        day_type=day_type,
     )
     context += "\n\nTask: Analyse the scan candidates and decide whether to enter a NEW trade. If yes, provide full trade details. If no good setup, return action: 'none'."
     return _call_claude(config.CLAUDE_ENTRY_MODEL, context)

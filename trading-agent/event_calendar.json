@@ -1,0 +1,10 @@
+{
+  "_doc": "Calendar-based no-trade blackouts. duration: 'full_day' or 'afternoon'.",
+  "_format": "YYYY-MM-DD. Cleanly delete past entries — bot only checks today's date.",
+  "_examples": [
+    {"date": "2026-06-25", "reason": "F&O monthly expiry — last Thursday", "duration": "afternoon"},
+    {"date": "2026-08-06", "reason": "RBI monetary policy", "duration": "full_day"},
+    {"date": "2026-09-17", "reason": "Fed FOMC meeting (US 2pm = 11:30pm IST, but afternoon spillover)", "duration": "afternoon"}
+  ],
+  "blackout_dates": []
+}

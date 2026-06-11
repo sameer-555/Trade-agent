@@ -1,244 +1,141 @@
 [
   {
-    "date": "2026-06-01",
-    "total_trades": 0,
-    "wins": 0,
+    "date": "2026-06-08",
+    "total_trades": 3,
+    "wins": 3,
     "losses": 0,
-    "net_pnl": 0.0,
-    "summary": "No trades today \u2014 observation/analysis day with zero market activity.",
-    "winning_patterns": [],
+    "net_pnl": 423.26,
+    "summary": "Perfect 3/3 day \u2014 BB lower band + deep RSI oversold (Tier 1) drove all wins; mean-reversion setup confirmed across sectors",
+    "winning_patterns": [
+      "BB lower band hit + RSI in Tier 1 (\u226426) \u2014 SAIL and TATACOMM both had this and delivered the largest P&L (\u20b9125 and \u20b99.84 respectively)",
+      "BB lower band hit + RSI Tier 3 (32-35) + StochK oversold (<20) \u2014 TORNTPHARM still won at lower confidence, suggesting StochK adds valid confirmation when RSI is borderline",
+      "All 3 wins had BB lower band as the anchor signal \u2014 this remains the most reliable entry trigger",
+      "High quantity on highest-conviction trade (SAIL 170 qty at 0.78 conf) maximized P&L \u2014 position sizing aligned with confidence worked well"
+    ],
     "losing_patterns": [],
-    "sector_notes": {},
-    "confidence_accuracy": "N/A",
-    "rules_for_tomorrow": [
-      "Use today's rest day to review recent multi-day patterns before next entry",
-      "Ensure watchlist is updated with fresh RSI/MACD/EMA levels at market open",
-      "Do not force trades to compensate for inactivity \u2014 wait for high-conviction setups",
-      "Pre-define entry and exit levels tonight to avoid reactive decision-making tomorrow"
-    ],
-    "parameter_suggestions": {
-      "rsi_buy_threshold": 35,
-      "min_confidence": 0.7,
-      "notes": "No data to adjust parameters today. Maintain last known settings. Use tomorrow's first signals as a calibration opportunity rather than rushing into trades."
-    }
-  },
-  {
-    "date": "2026-06-02",
-    "total_trades": 27,
-    "wins": 25,
-    "losses": 2,
-    "net_pnl": 771.39,
-    "summary": "Strong mean-reversion day dominated by SBILIFE rotation (20 trades, 20 wins); 2 losses in HCLTECH and ONGC on large-lot entries where signals were identical to winners \u2014 position sizing was the differentiator.",
-    "winning_patterns": [
-      "BB lower band hit + RSI < 30 (extreme oversold) + StochK < 20 + volume 2.5x+ capitulation \u2014 this triple/quad confirmation won on every SBILIFE trade (20/20)",
-      "HCLTECH: RSI 21.3 (deeply extreme) + BB lower band + StochK < 10 + high volume \u2014 won 3/4 times, loss was on the largest lot (12\u21922 lot wins, 12-lot also won, 2-lot loss suggests price timing not signal failure)",
-      "DLF single entry with RSI ~30 + BB hit worked cleanly",
-      "ONGC small lot (9 shares) won; large lot (56 shares) lost \u2014 signal was identical, position size caused loss"
-    ],
-    "losing_patterns": [
-      "ONGC 56-share entry: Same signal as the 9-share winner (BB hit, StochK 8.7, volume 2.85x) but outsized position amplified adverse tick movement into a \u20b9100.80 loss \u2014 large qty on lower-confidence (0.65) stock is the problem",
-      "HCLTECH 2-share entry at conf=0.82 lost \u20b920.80 \u2014 likely a re-entry after prior wins at the same signal level; signal was stale/repeated rather than fresh",
-      "Both losses share a common thread: either oversized quantity relative to confidence level, or repeated re-entry on the same static signal without price improvement"
-    ],
     "sector_notes": {
-      "Insurance (SBILIFE)": "Exceptional \u2014 20/20 wins today on a clean repeating rotation pattern. BB+RSI+StochK+volume setup is highly reliable. Continue but monitor for setup exhaustion as RSI/StochK will normalize.",
-      "IT (HCLTECH)": "Mostly positive (3W/1L) but the loss came on a repeated re-entry with conf=0.82 on a stale signal. Treat each re-entry as a new risk event, not a guaranteed continuation.",
-      "Energy (ONGC)": "1W/1L \u2014 the signal itself is valid but position sizing on a 0.65-confidence stock at 56 shares is reckless. Max 10\u201315 shares on ONGC-class setups.",
-      "Realty (DLF)": "1/1 win \u2014 clean single entry, no overtrading. Keep as watchlist candidate.",
-      "Banking": "Not traded today \u2014 neutral"
+      "Metals/Steel (SAIL)": "strong \u2014 deep oversold RSI 25.8 + BB setup paid off significantly; willing to deploy larger qty",
+      "Telecom (TATACOMM)": "strong \u2014 RSI 22.1 Tier 1 deep oversold is highly reliable; small qty left P&L on the table given signal strength",
+      "Pharma (TORNTPHARM)": "positive but cautious \u2014 Tier 3 RSI (32.6) with lower confidence (0.65) still won today, but keep qty small until pattern repeats"
     },
-    "confidence_accuracy": "Conf 0.78\u20130.82 won 90%+ but the one 0.82 loss (HCLTECH re-entry) suggests high confidence on a stale/repeated signal is misleading. Conf 0.65 (ONGC) was 1W/1L \u2014 confirms that below 0.70 needs strict position size caps. Confidence is well-calibrated only when the signal is fresh, not recycled.",
+    "confidence_accuracy": "0.78 and 0.82 both won (100%) \u2014 high confidence well-placed. 0.65 also won but smaller position was appropriate; low-confidence wins should not inflate future sizing",
     "rules_for_tomorrow": [
-      "SBILIFE rotation pattern remains valid \u2014 but cap total SBILIFE exposure at 10 trades per day to avoid over-concentration risk; if setup RSI/StochK values have normalized, do not force the trade",
-      "No re-entry on the same stock using identical static signal values (same RSI 21.3, same StochK 14.0) \u2014 require at least a new price leg or indicator update before re-entering",
-      "ONGC and any stock with confidence < 0.70: maximum 10\u201312 shares regardless of signal quality \u2014 today's \u20b9100.80 loss on 56 shares wiped out the 9-share win entirely",
-      "For HCLTECH re-entries: require RSI to have further deteriorated OR price to have made a new low vs. prior entry \u2014 do not re-enter on the same candle signal",
-      "Minimum confidence 0.72 for any trade; 0.65-confidence trades allowed only with strict qty cap (\u226412 shares)",
-      "When a rotation pattern hits 5+ consecutive wins (like SBILIFE today), reduce qty per trade by 25% as mean-reversion exhaustion risk increases",
-      "Log whether each entry signal is FRESH or REPEAT \u2014 only take REPEAT signals if price has extended further from the BB band"
+      "BB lower band hit is mandatory anchor \u2014 do not enter mean-reversion without it",
+      "Tier 1 RSI (\u226428) = full position sizing allowed; Tier 3 RSI (30-35) = reduced qty regardless of other signals",
+      "TATACOMM had RSI 22.1 at conf 0.82 but only 5 qty \u2014 review position sizing formula; strong Tier 1 signals deserve higher allocation",
+      "StochK < 20 is a valid secondary confirmation when RSI is borderline (Tier 3) \u2014 keep it in the entry checklist",
+      "Minimum confidence threshold stays at 0.65 but cap qty at 30-40% of normal for sub-0.70 trades",
+      "Maintain or raise confidence threshold to 0.70 for new/untested symbols; 0.65 is acceptable only for symbols with prior win history"
     ],
     "parameter_suggestions": {
-      "rsi_buy_threshold": 30,
-      "stoch_k_threshold": 20,
-      "min_confidence": 0.72,
-      "max_qty_below_070_confidence": 12,
-      "max_same_stock_trades_per_day": 10,
-      "re_entry_rule": "Require new price low or RSI drop of at least 2 points vs. prior entry before re-entering same signal",
-      "rotation_pattern_qty_reduction": "After 5 consecutive wins on same setup, reduce lot size by 25%",
-      "notes": "Core edge is solid (BB+RSI+StochK+volume confluence). Problem is not signal quality \u2014 it is position sizing on low-confidence names and stale re-entries. Tighten qty discipline and freshness checks."
+      "rsi_buy_threshold": 32,
+      "rsi_tier1_threshold": 28,
+      "rsi_tier3_max": 35,
+      "min_confidence": 0.65,
+      "tier1_position_multiplier": 1.5,
+      "tier3_position_multiplier": 0.4,
+      "notes": "Today validated the tiered RSI + BB system. Key improvement: scale up qty on Tier 1 signals (RSI \u226428) \u2014 TATACOMM at 0.82 conf deserved more than 5 units. Consider a position-sizing rule: qty \u221d (confidence \u00d7 RSI tier weight). No parameter tightening needed \u2014 avoid overreacting to a perfect day by making rules too restrictive."
     }
   },
   {
-    "date": "2026-06-03",
-    "total_trades": 18,
-    "wins": 14,
-    "losses": 4,
-    "net_pnl": 2667.83,
-    "summary": "Strong mean-reversion day with BB oversold setups dominating; TECHM and BAJAJFINSV were standout performers while TORNTPHARM was the sole problematic stock with 2 repeat-signal losses",
-    "winning_patterns": [
-      "BB lower band hit + RSI < 35 + StochK < 28 + volume \u2265 2x \u2014 TECHM (all 3 trades), LUPIN, TORNTPHARM (first entry only): highest-conviction cluster",
-      "BB lower band hit + StochK < 22 + volume \u2265 1.8x + EMA bullish + close above BB \u2014 BAJAJFINSV (both trades), BRITANNIA (both trades): reliable even without deep RSI oversold",
-      "High scan score (\u226510) strongly correlated with wins \u2014 TECHM score=11 (3W), AUROPHARMA score=10 (2W 1L), NMDC score=8 (W): score \u2265 9 was a useful filter",
-      "Confidence \u2265 0.68 with full indicator stack (BB + RSI + StochK + volume + EMA) \u2014 all TECHM and BRITANNIA wins sat here"
-    ],
-    "losing_patterns": [
-      "TORNTPHARM repeat entries (2nd and 3rd trades) using identical signal values (RSI 30.5, StochK 29.3) \u2014 price had not extended further from BB band, classic repeat-signal trap as flagged in yesterday's rules",
-      "AUROPHARMA second entry at confidence 0.65 \u2014 StochK 34.9 is only 'moderate' oversold, not deep; volume was strong but RSI was not confirmed oversold; marginal setup that did not hold",
-      "LICI: RSI 39.5 is clearly not oversold (threshold should be \u2264 35); only StochK barely qualified; weakest signal of the day produced the loss",
-      "Low confidence (0.62\u20130.65) entries without RSI confirmation \u2014 LICI (0.65, RSI 39.5), AUROPHARMA reentry (0.65), POWERGRID (0.62): two of these lost or near-flat, none were high-conviction"
-    ],
-    "sector_notes": {
-      "IT": "strong \u2014 TECHM delivered \u20b91865.90 across 3 trades; BB+RSI+StochK combo highly reliable here today",
-      "Pharma": "mixed \u2014 LUPIN and AUROPHARMA (partial) won but TORNTPHARM was a 2-trade loss on repeat signals; TORNTPHARM specifically: avoid re-entry on same signal values",
-      "FMCG": "positive \u2014 BRITANNIA 2/2 wins; StochK oversold + volume capitulation pattern working well",
-      "FinancialServices": "strong \u2014 BAJAJFINSV 2/2 wins with EMA bullish alignment being the key differentiator",
-      "Energy/Utilities": "weak \u2014 POWERGRID near-flat (\u20b96.50 on 130 shares), NMDC minimal gain (\u20b936 on 200 shares); large qty required for small P&L suggests poor risk-reward; LICI loss confirms this cluster underperformed",
-      "Mining": "neutral \u2014 NMDC won but P&L minimal relative to capital deployed"
-    },
-    "confidence_accuracy": "Confidence \u2265 0.68 won 10/11 (91%); confidence 0.65\u20130.67 won 4/6 (67%) including both TORNTPHARM repeat losses; confidence 0.62 went 1/2 \u2014 high confidence genuinely predictive today, low confidence was the loss cluster",
-    "rules_for_tomorrow": [
-      "HARD RULE: RSI must be \u2264 35 for any buy entry \u2014 LICI at RSI 39.5 was not oversold; today's rule was already 35 but LICI slipped through; flag and reject any RSI above 35 at signal generation",
-      "HARD RULE: No repeat entries on the same stock using identical RSI/StochK values unless price has made a new low vs. prior entry AND candle has closed \u2014 TORNTPHARM cost \u20b9119.60 on this exact pattern (same RSI 30.5, same StochK 29.3 across 3 entries)",
-      "Minimum confidence 0.68 for entry \u2014 confidence 0.65 trades were responsible for 3 of 4 losses/near-misses today; 0.72 trades went 1W/2L only due to TORNTPHARM repeat issue, not the confidence level itself",
-      "Require scan score \u2265 9 for any new position \u2014 TECHM (11), AUROPHARMA (10), LUPIN (9), NMDC (8) all had scores; LICI and POWERGRID had no score mentioned, and both underperformed",
-      "Energy/Utilities sector (POWERGRID, LICI, NMDC): cap at 50 shares maximum and require confidence \u2265 0.70 \u2014 capital deployed vs P&L ratio is deeply unfavorable in this cluster",
-      "StochK must be \u2264 30 for entry \u2014 StochK 34.9 (AUROPHARMA second entry) and StochK 29.3 (TORNTPHARM borderline) represent the noise zone; \u2264 28 preferred, \u2264 30 as hard ceiling",
-      "TORNTPHARM specifically: only 1 entry allowed per day on this symbol given today's repeated false signal pattern \u2014 place a single-entry flag after first trade",
-      "For stocks with confidence 0.68\u20130.70: require ALL of BB lower band hit + RSI \u2264 35 + StochK \u2264 28 + volume \u2265 2x \u2014 all 4 must align, not 3 of 4",
-      "TECHM pattern remains highly valid \u2014 BB+RSI+StochK oversold with scan score \u2265 10 is a premium setup; allow up to 3 entries if each has a new price leg lower",
-      "Pre-screen tonight: identify which watchlist stocks have RSI naturally resetting (not the same static values as today) \u2014 fresh setups only"
-    ],
-    "parameter_suggestions": {
-      "rsi_buy_threshold": 35,
-      "stoch_k_buy_threshold": 30,
-      "min_confidence": 0.68,
-      "min_scan_score": 9,
-      "max_shares_energy_utilities": 50,
-      "max_entries_per_symbol_per_day": 2,
-      "repeat_entry_requirement": "new_price_low_required",
-      "notes": "Core BB mean-reversion strategy is working well \u2014 do not loosen parameters. Tighten RSI strictly to 35, enforce StochK \u2264 30, raise min confidence to 0.68. The losses today were all rule violations that already existed \u2014 execution discipline is the issue, not the strategy itself. TORNTPHARM repeat-signal rule from yesterday was broken today costing \u20b9119.60; enforce the single-entry-per-symbol flag in the system."
-    }
-  },
-  {
-    "date": "2026-06-04",
-    "total_trades": 46,
-    "wins": 12,
-    "losses": 34,
-    "net_pnl": 36.57,
-    "summary": "Near-breakeven disaster day with 34 losses \u2014 over-trading the same setups repeatedly across identical signal values produced massive churn with only \u20b936.57 net on 46 trades",
-    "winning_patterns": [
-      "TRENT: BB lower band + StochK 9.1 (deep capitulation) + volume 1.78x + EMA bullish \u2014 two entries netted \u20b91075.86 combined, best performer of the day",
-      "IRCTC: BB + RSI 37.5 (soft miss but within tolerance) + StochK deep oversold \u2014 2 of 4 entries won, specifically the later-timed ones suggesting price actually reversed",
-      "JSWSTEEL: BB + StochK 11.9 + volume 2.58x capitulation \u2014 won on entries 3 and 4 (later in day), suggesting early entries were premature and mean-reversion needed more time",
-      "INDUSTOWER: Large-lot entry (200 qty) at conf 0.70 won \u20b9402.48 while small-lot entries on same signal lost \u2014 entry timing and lot size interaction mattered",
-      "SIEMENS: One win at \u20b9194.60 appeared on later entry after two prior losses \u2014 again, timing within the day mattered more than signal presence",
-      "PERSISTENT: First entry (conf 0.74, RSI 28.9 deeply oversold) won \u20b9138.52 \u2014 subsequent repeat entries on identical signal values all lost"
-    ],
-    "losing_patterns": [
-      "REPEAT ENTRIES ON IDENTICAL SIGNAL VALUES \u2014 the single biggest loss driver: PERSISTENT entered 4 times with same RSI 28.9/StochK values, 3 losses; MARICO entered 4 times same RSI 34.6/StochK 0.0, 4 losses; JSWSTEEL 4 entries same StochK 11.9, 2 losses; HAVELLS 4 entries same RSI 35.6/StochK 18.8, 3 losses",
-      "RSI 35-40 zone without strict confirmation \u2014 GAIL (RSI 37.1), IRCTC (RSI 37.5), INDUSTOWER (RSI 36.7), HAVELLS (RSI 35.6) all borderline and mostly lost",
-      "HEROMOTOCO: No RSI mentioned in signal, only StochK 17 + volume \u2014 missing RSI confirmation, 4 entries all lost \u20b9158.45 combined",
-      "BHEL: BB + StochK 8.7 + volume 2.46x but no RSI below 35 mentioned \u2014 2 entries, 2 losses totaling \u20b9216.08",
-      "MARICO: 4 entries, 4 losses (\u20b9306.25 total loss) \u2014 RSI 34.6 meets hard rule but StochK 0.0 extreme did not prevent continued downtrend",
-      "ASIANPAINT: 4 entries (RSI 31.9, StochK 0.0 \u2014 technically strong signal), 3 losses, only 1 small win \u2014 strong oversold readings did NOT guarantee reversal today",
-      "NESTLEIND: RSI 40.6 \u2014 well above the 35 hard threshold, entered twice, 1 loss; RSI 40.6 should have been a hard reject",
-      "Low-confidence entries (0.62\u20130.65) generated disproportionate losses: EICHERMOT 0.62, HEROMOTOCO 0.62/0.65/0.66, NESTLEIND 0.62 \u2014 all lost or near-zero"
-    ],
-    "sector_notes": {
-      "Steel/Metals (JSWSTEEL)": "Mixed \u2014 2W/2L on identical signals; only later-day entries won suggesting intraday momentum shift needed; avoid early entries",
-      "Consumer Durables (HAVELLS)": "Avoid \u2014 1W/3L, RSI 35.6 borderline proved unreliable all day, signals did not resolve",
-      "IT (PERSISTENT)": "Avoid repeats \u2014 1W/3L; first entry at RSI 28.9 won but subsequent identical-signal re-entries all lost; one-entry-per-day rule mandatory",
-      "Auto (HEROMOTOCO, EICHERMOT)": "Avoid \u2014 0W/5L combined; no RSI confirmation present in most signals, volume capitulation alone insufficient",
-      "FMCG (MARICO, NESTLEIND)": "Avoid \u2014 MARICO 0W/4L (\u20b9306 loss), NESTLEIND mixed; FMCG mean-reversion not working today",
-      "Paints (ASIANPAINT)": "Avoid \u2014 1W/3L despite strong RSI+StochK readings; sector-level downtrend overriding oversold signals",
-      "Consumer (TRENT)": "Strong \u2014 2W/0L, \u20b91075 profit; best sector of the day; BB+StochK capitulation pattern worked cleanly",
-      "Telecom/Infra (INDUSTOWER)": "Mixed \u2014 1W/3L; one large-lot win dominated, smaller entries lost; signal borderline at RSI 36.7",
-      "Transport (IRCTC)": "Mixed \u2014 2W/2L; later entries won, early entries lost; wait for confirmation of reversal before entering",
-      "Energy (GAIL)": "Weak \u2014 1W/3L; RSI 37.1 consistently above threshold, do not apply soft tolerance to GAIL",
-      "Capital Goods (SIEMENS, BHEL)": "Avoid \u2014 SIEMENS 1W/2L with \u20b9229 net loss; BHEL 0W/2L; heavy capital goods not responding to oversold signals",
-      "Banking/Finance": "No trades today \u2014 neutral"
-    },
-    "confidence_accuracy": "Conf 0.74 went 1W/4L (worst ratio \u2014 PERSISTENT/MARICO repeat entries inflated high-conf losses); Conf 0.72 went 2W/5L (ASIANPAINT, MARICO losses dominant); Conf 0.70 went 3W/6L (TRENT wins saved this band, SIEMENS/INDUSTOWER dragged); Conf 0.68 went 2W/7L (BHEL, JSWSTEEL, GAIL losses); Conf 0.62-0.66 went 4W/12L \u2014 confidence was NOT predictive today due to repeat-signal contamination; the confidence metric is meaningless when the same signal is re-used 3-4x on one stock",
-    "rules_for_tomorrow": [
-      "HARD RULE: Maximum 1 entry per stock per day \u2014 no exceptions; if the signal is the same RSI/StochK values as a prior entry that day, it is a REPEAT and must be rejected outright",
-      "HARD RULE: RSI must be strictly \u2264 35 for entry \u2014 RSI 35.6 (HAVELLS), 36.7 (INDUSTOWER), 37.1 (GAIL), 37.5 (IRCTC), 38.4 (JSWSTEEL), 40.6 (NESTLEIND) are all REJECTIONS; no soft tolerance exceptions",
-      "HARD RULE: Minimum confidence 0.70 \u2014 all 0.62, 0.65, 0.66 trades today were net negative; nothing below 0.70 tomorrow",
-      "HARD RULE: RSI must be explicitly confirmed in the signal \u2014 HEROMOTOCO had no RSI value, only StochK; reject any signal where RSI is not confirmed \u2264 35",
-      "FMCG sector (MARICO, NESTLEIND, HAVELLS) \u2014 avoid entirely tomorrow; sector showed persistent downtrend overriding all oversold indicators today",
-      "Auto sector (HEROMOTOCO, EICHERMOT) \u2014 avoid; no RSI confirmation present and consistent losses",
-      "Paints sector (ASIANPAINT) \u2014 avoid; RSI 31.9 + StochK 0.0 still produced 3 losses; sector in downtrend",
-      "Capital Goods (SIEMENS, BHEL) \u2014 avoid; \u20b9445 combined loss, signals did not resolve",
-      "TRENT pattern is the template for tomorrow: BB lower band + StochK \u2264 10 (deep capitulation) + volume \u2265 1.5x + EMA bullish alignment \u2014 this was the only consistently profitable setup",
-      "Before entering any trade, verify: is this signal value FRESH (new price leg lower) or STATIC (same RSI/StochK as earlier today)? Static = no trade",
-      "Require ALL FOUR: BB lower band hit + RSI \u2264 35 + StochK \u2264 20 + volume \u2265 1.5x \u2014 do not enter on 3 of 4",
-      "For stocks that lost on first entry today (MARICO, HAVELLS, ASIANPAINT, HEROMOTOCO, BHEL, PERSISTENT): do not re-enter tomorrow unless RSI has deteriorated further and price has made a new low vs. today's close",
-      "Cap total trades at 15 maximum for the day \u2014 46 trades with 74% loss rate is catastrophic churn; fewer, higher-quality entries only",
-      "Position sizing: for conf 0.70 trades, maximum 20 shares on stocks priced above \u20b9500; for conf 0.72+, maximum 30 shares \u2014 today's large-lot losses (JSWSTEEL 55 qty, GAIL 400 qty) were disproportionate"
-    ],
-    "parameter_suggestions": {
-      "rsi_buy_threshold": 35,
-      "stoch_k_threshold": 20,
-      "min_confidence": 0.7,
-      "max_trades_per_stock_per_day": 1,
-      "max_total_trades_per_day": 15,
-      "volume_multiplier_min": 1.5,
-      "soft_tolerance_on_rsi": false,
-      "notes": "The core problem today was not signal quality \u2014 it was repeat entries on identical static signals and ignoring the 1-entry-per-stock rule established on 2026-06-02. 34 of 46 trades were repeat entries that added no new information. Tighten to 1 entry per stock, RSI strictly \u2264 35 (no soft exceptions), and avoid FMCG/Auto/Paints sectors showing persistent weakness. TRENT-style setups (StochK \u2264 10, volume capitulation, EMA bullish) are the target pattern for tomorrow."
-    }
-  },
-  {
-    "date": "2026-06-05",
+    "date": "2026-06-09",
     "total_trades": 5,
-    "wins": 2,
-    "losses": 3,
-    "net_pnl": 72.45,
-    "summary": "Low-volume day with quad-confirmation BB+RSI oversold setups \u2014 NTPC split result (1W/1L on near-identical signals) and OFSS large loss highlight repeat-entry and position-sizing risks persisting from prior days",
+    "wins": 1,
+    "losses": 4,
+    "net_pnl": -1022.24,
+    "summary": "Brutal 1W/4L day \u2014 ORB breakouts failed across the board while even strong Tier 1 MR setup (TITAN) reversed badly; entry criteria need significant tightening.",
     "winning_patterns": [
-      "BB lower band hit + RSI deeply oversold (\u226435) + StochK extreme (\u226420) + high confidence (\u22650.72) \u2014 NTPC first entry (conf 0.82, +\u20b9158.77) and MOTHERSON (conf 0.72, StochK 7.0, +\u20b983.33) both fit this profile",
-      "StochK \u2264 10 (extreme capitulation zone) was present in both winners \u2014 MOTHERSON StochK 7.0 is the strongest signal quality marker today",
-      "Larger quantity on confident first-entry wins: NTPC 62 shares captured the full mean-reversion move on the initial entry"
+      "ZYDUSLIFE ORB: +\u20b91.13 \u2014 technically a win but negligible; 2.18x volume with capitulation-level buying. Too small to draw conclusions from.",
+      "The only positive outcome was an ORB trade, but P&L was near-zero \u2014 no strong winning pattern confirmed today."
     ],
     "losing_patterns": [
-      "REPEAT ENTRY on same signal values \u2014 NTPC second entry (conf 0.82, RSI 26.2, same signal description) is a textbook repeat-entry violation; prior rules explicitly banned this; the \u20b9-20.70 loss confirms the pattern has exhausted after first fill",
-      "IT sector (OFSS) with large position sizing \u2014 4 shares at high price produced \u20b9-117.03, the largest single loss of the day; quad-confirmation did not protect against sector-level downtrend pressure",
-      "ZYDUSLIFE Pharma entry at RSI 31.0 + StochK 17.4 \u2014 signal appeared valid but conf 0.74 with no volume confirmation mentioned; Pharma sector has shown inconsistency across recent days"
+      "ORB breakouts without MR confirmation \u2014 APOLLOHOSP (conf 0.80, -\u20b9286), M&M (conf 0.78, -\u20b97) both broke out on volume but failed to follow through. ORB setups were 0W/3L today excluding ZYDUSLIFE's near-zero win.",
+      "TITAN MR setup (BB lower band + RSI 23.4 Tier 1 deep oversold) failed despite historically strong stats \u2014 suggests sector or macro headwind overrode the technical setup today.",
+      "INFY: BB lower + RSI 29.3 (Tier 2, not Tier 1) + StochK 10 \u2014 Tier 2 RSI signal failed, reinforcing yesterday's rule that Tier 2 (28-32) needs extra confirmation and reduced sizing.",
+      "High confidence did NOT protect against losses \u2014 conf 0.80 (APOLLOHOSP) and 0.78 (TITAN, M&M) all lost. Confidence was systematically overestimated across ORB setups.",
+      "Mixed strategy day: entering both MR (mean-reversion) and ORB (momentum breakout) setups simultaneously likely means one regime was wrong for today's market conditions \u2014 trading both directions adds noise."
     ],
     "sector_notes": {
-      "Energy/Utilities": "NTPC split result \u2014 first entry valid and profitable, second entry repeat violation; treat as 1-entry-per-day sector; net positive but rule breach cost \u20b920.70",
-      "IT": "avoid \u2014 OFSS \u20b9-117.03 loss despite extreme RSI 24.8 oversold; IT sector in structural downtrend overriding all oversold indicators; same pattern seen with HCLTECH on 2026-06-02; ban IT entries until sector trend reverses",
-      "Pharma": "caution \u2014 ZYDUSLIFE loss; Pharma oversold signals not resolving cleanly; require StochK \u2264 15 and volume \u2265 2x before entering any Pharma name",
-      "Auto/Industrials": "MOTHERSON positive \u2014 auto component with extreme StochK capitulation (7.0) worked cleanly; sector valid when StochK is in single digits",
-      "Banking": "no data today \u2014 neutral"
+      "IT": "Avoid MR entry \u2014 INFY Tier 2 RSI failed again; 2 recent losses in IT on MR signals. Do not enter IT without Tier 1 RSI (\u226428) minimum.",
+      "Consumer/Auto": "TITAN deep oversold Tier 1 still lost \u2014 possible broader consumer sector weakness; treat with caution tomorrow, require additional confirmation.",
+      "Healthcare": "APOLLOHOSP ORB breakout failed at 0.80 conf \u2014 Healthcare ORB unreliable today. Neutral until further data.",
+      "Pharma": "ZYDUSLIFE near-zero win on ORB \u2014 not confirmatory enough to call bullish.",
+      "Auto": "M&M ORB loss marginal (-\u20b97) but still a loss \u2014 Auto sector ORB unreliable today."
     },
-    "confidence_accuracy": "Conf 0.82 went 1W/2L today \u2014 high confidence did NOT protect against repeat-entry (NTPC #2) or sector downtrend (OFSS); conf 0.72 (MOTHERSON) won cleanly; calibration is skewed \u2014 confidence reflects signal quality not sector context, so sector filter must be applied BEFORE confidence is trusted",
+    "confidence_accuracy": "High confidence completely failed today \u2014 0.80 lost, 0.78 lost twice, 0.70 lost. 0.70 produced near-zero win (ZYDUSLIFE). Confidence scores were not predictive at all today; possible model overfit to recent 3/3 day. Do NOT blindly trust conf > 0.75 for ORB setups until track record rebuilds.",
     "rules_for_tomorrow": [
-      "HARD RULE (carried forward, violated today): Maximum 1 entry per stock per day \u2014 NTPC had 2 entries with identical RSI 26.2 signal; second entry cost \u20b920.70 and must never happen again; if first entry fills, that stock is CLOSED for the day",
-      "HARD RULE: Ban IT sector entirely (OFSS, INFY, TCS, HCLTECH, WIPRO, TECHM already flagged) \u2014 quad-confirmation oversold setups in IT are not resolving; \u20b9-117.03 on 4 shares at extreme RSI 24.8 proves sector downtrend overrides indicators",
-      "HARD RULE: Before any entry, classify signal as FRESH or REPEAT \u2014 if RSI and StochK values match any prior entry on that stock today, reject immediately regardless of confidence level",
-      "Pharma sector (ZYDUSLIFE, AUROPHARMA, LUPIN): require StochK \u2264 15 AND volume \u2265 2x average \u2014 StochK 17.4 (ZYDUSLIFE today) is borderline noise zone; tighten to \u2264 15 for Pharma",
-      "Require explicit volume confirmation (\u2265 1.5x average) in signal description before entry \u2014 ZYDUSLIFE and OFSS signals did not mention volume; no volume mention = no trade",
-      "For stocks priced above \u20b92000 (OFSS ~\u20b911000+), maximum 2 shares regardless of confidence \u2014 \u20b9117 loss on 4 shares is acceptable; scaling up on high-price IT names is catastrophic",
-      "StochK \u2264 15 preferred for all entries (not \u2264 20) \u2014 today's winner MOTHERSON had StochK 7.0; ZYDUSLIFE at 17.4 lost; tighten the threshold",
-      "Minimum confidence 0.74 for Pharma and IT-adjacent sectors \u2014 ZYDUSLIFE at 0.74 was borderline; raise to 0.76 for these sectors or avoid entirely",
-      "Cap total trades at 8 maximum for the day \u2014 5 trades today is healthy volume; do not chase setups after 8 entries",
-      "After first profitable trade on a stock, do not re-enter same day even if a new candle forms \u2014 mean reversion is typically a one-shot event per session"
+      "SUSPEND ORB breakout entries for at least 1 day \u2014 0W/3L on ORB today (ZYDUSLIFE near-zero excluded). Re-evaluate ORB only after reviewing why breakouts reversed.",
+      "Mean-reversion (MR) only: stick to BB lower band + Tier 1 RSI (\u226428) as the core setup per yesterday's confirmed rules.",
+      "Do NOT enter MR on Tier 2 RSI (28-32) alone \u2014 INFY had RSI 29.3 and lost. Tier 2 requires StochK < 15 AND volume > 1.5x AND confidence \u2265 0.75 to qualify.",
+      "Require RSI \u2264 28 (Tier 1) for any full-size MR position \u2014 no exceptions after today's Tier 2 failure.",
+      "Avoid IT sector entirely for MR trades \u2014 2 consecutive losses on IT signals.",
+      "Reduce position sizing by 30% across all trades tomorrow given today's drawdown \u2014 capital protection mode.",
+      "Do not trade both MR and ORB strategies on the same day unless market regime is clearly identified at open.",
+      "Minimum confidence raised to 0.75 for any new entry tomorrow \u2014 today showed 0.70 entries are too marginal.",
+      "TITAN and consumer sector: require additional sector-level confirmation (e.g., NIFTY FMCG/Auto index not in downtrend) before entering deep oversold MR setups.",
+      "Cap maximum loss per day at \u20b9800 \u2014 implement hard stop to exit all positions if daily drawdown hits this level."
     ],
     "parameter_suggestions": {
-      "rsi_buy_threshold": 33,
-      "stoch_k_threshold": 15,
-      "min_confidence": 0.74,
-      "max_trades_per_day": 8,
-      "max_entries_per_stock_per_day": 1,
-      "volume_confirmation_required": true,
-      "volume_multiplier_min": 1.5,
-      "banned_sectors": [
-        "IT"
-      ],
-      "caution_sectors": [
-        "Pharma"
-      ],
-      "max_shares_above_2000_price": 2,
-      "notes": "Core setup remains valid (BB+RSI+StochK oversold) but entry discipline is breaking down on repeats and sector filters \u2014 tighten StochK to \u226415, enforce 1-entry-per-stock hard stop, and ban IT until sector trend reverses; today's net positive \u20b972.45 masks that the repeat NTPC entry and OFSS sector bet both violated existing rules"
+      "rsi_buy_threshold": 28,
+      "min_confidence": 0.75,
+      "orb_enabled": false,
+      "tier2_rsi_min_stochk": 15,
+      "tier2_rsi_min_volume": 1.5,
+      "position_size_multiplier": 0.7,
+      "daily_loss_limit_inr": 800,
+      "notes": "Suspend ORB strategy for 1 session minimum. Revert strictly to Tier 1 MR-only trades. Tighten RSI threshold back to \u226428. Reduce sizing 30% for capital preservation after -\u20b91022 day. Do not conflate yesterday's 3/3 perfect day as proof of system reliability \u2014 sample size too small."
+    }
+  },
+  {
+    "date": "2026-06-11",
+    "total_trades": 5,
+    "wins": 1,
+    "losses": 4,
+    "net_pnl": -374.99,
+    "summary": "ORB strategy returned after 1-day suspension but failed again \u2014 1W/4L with two large losses on MUTHOOTFIN and NAUKRI wiping out the day; ORB breakouts continue to reverse badly.",
+    "winning_patterns": [
+      "TORNTPHARM: ORB score=10.0 (perfect score) with RSI=67.8 in acceptable ORB momentum zone \u2014 high-quality score filter was the differentiator; Pharma sector held up",
+      "High-score ORB setups (score=10.0) appear to have edge; lower-scored setups do not"
+    ],
+    "losing_patterns": [
+      "NAUKRI (conf=0.85, loss \u20b9-323): RSI 60.3 described as 'ideal ORB momentum' but this is overbought territory \u2014 RSI above 60 at breakout entry means limited upside buffer and reversal risk is high",
+      "MUTHOOTFIN (conf=0.80, loss \u20b9-353): ORB confirmed on only 1.7% range width \u2014 narrow range ORBs are unreliable; price barely cleared the range high (close \u20b92888 vs high \u20b92880 = tiny margin)",
+      "AXISBANK and CGPOWER: lower confidence (0.75) ORB setups with no score filter mentioned \u2014 marginal entries with no edge confirmation",
+      "All 4 losses were ORB breakout trades \u2014 the strategy is failing in current market conditions for the second consecutive day",
+      "CGPOWER: range width 1.45% \u2014 too narrow, breakouts from tight ranges are prone to whipsaws"
+    ],
+    "sector_notes": {
+      "Pharma": "1/1 win \u2014 TORNTPHARM ORB worked; only sector with positive outcome today",
+      "Financial_Services": "AXISBANK loss, MUTHOOTFIN large loss \u2014 0/2 on ORB; avoid ORB in financial sector",
+      "Technology_Internet": "NAUKRI large loss \u2014 IT/internet continues to fail; 3+ consecutive losses now; hard avoid",
+      "Industrials": "CGPOWER loss \u2014 avoid ORB on mid-cap industrials",
+      "Banking": "AXISBANK small loss \u2014 not catastrophic but still a loss on ORB; neutral-to-avoid on ORB"
+    },
+    "confidence_accuracy": "High confidence did NOT protect today \u2014 conf=0.85 (NAUKRI) was the worst trade (-\u20b9323), conf=0.80 (MUTHOOTFIN) second worst (-\u20b9353); conf=0.80 (TORNTPHARM) was the only win. Confidence scores are NOT calibrated for ORB \u2014 they appear to reflect breakout strength, not actual win probability. Do not use confidence alone as position-sizing anchor for ORB trades.",
+    "rules_for_tomorrow": [
+      "SUSPEND ORB breakout entries again \u2014 this is now 2 consecutive days of ORB failure (1W/3L on 2026-06-09 ORB, 1W/4L on 2026-06-10 ORB). Do not re-enter ORB until market regime is re-assessed.",
+      "Return to MEAN-REVERSION ONLY: BB lower band + Tier 1 RSI (\u226428) as established on 2026-06-08 \u2014 the only strategy with confirmed positive results recently",
+      "If ORB is re-introduced in future: require ORB score = 10.0 (perfect) as minimum \u2014 TORNTPHARM at 10.0 won; all others failed",
+      "Hard RSI cap for any ORB entry: RSI must be between 50-65 at entry. RSI above 65 (TORNTPHARM at 67.8 barely acceptable) or RSI at 60+ with no score confirmation (NAUKRI 60.3) increases reversal risk",
+      "Minimum ORB range width: require >2.0% range width before taking breakout \u2014 CGPOWER 1.45% and MUTHOOTFIN 1.7% both failed; narrow ranges whipsaw",
+      "Avoid IT/Internet sector entirely \u2014 NAUKRI is now the 3rd+ consecutive loss in this sector",
+      "Avoid Financial sector for ORB \u2014 AXISBANK and MUTHOOTFIN both failed today",
+      "Position sizing: after 2 consecutive losing ORB days, reduce qty by 40% on any experimental ORB entry in future",
+      "Daily hard stop at \u20b9800 loss \u2014 today hit \u20b9374 but trajectory was dangerous; if NAUKRI was larger it would have breached \u20b9800",
+      "Minimum confidence for MR entry: 0.75 (carry forward from 2026-06-09 rules)",
+      "Do not trade both MR and ORB on same day \u2014 regime confusion leads to poor capital allocation"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 28,
+      "min_confidence": 0.75,
+      "orb_min_score": 10.0,
+      "orb_min_range_width_pct": 2.0,
+      "orb_rsi_max_at_entry": 65,
+      "orb_status": "SUSPENDED \u2014 2nd consecutive failing day",
+      "active_strategy": "Mean-Reversion only (BB lower band + Tier 1 RSI \u226428)",
+      "position_size_modifier": 0.6,
+      "daily_loss_hard_stop": 800,
+      "notes": "ORB is broken in current market regime \u2014 do not force it. Revert to proven MR setup. Only reconsider ORB after at least 2 days of MR-only trading and a review of broader market trend/volatility regime."
     }
   }
 ]

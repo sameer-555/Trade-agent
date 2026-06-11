@@ -152,7 +152,8 @@ def get_today_pnl() -> dict:
 def check_limits(current_capital: float) -> bool:
     """
     Return True if trading is still allowed today.
-    Returns False (and sets halted flag) if the daily loss limit is breached.
+    Returns False (and sets halted flag) if the daily loss limit is breached
+    OR the rolling weekly drawdown circuit breaker has tripped.
     """
     row = get_today_pnl()
     if row.get("halted"):
@@ -167,7 +168,78 @@ def check_limits(current_capital: float) -> bool:
         _halt_today()
         logger.critical("Daily loss limit breached: ₹%.2f <= -₹%.2f", realized, loss_limit)
         return False
+
+    # Weekly drawdown circuit breaker
+    if _is_weekly_drawdown_paused(current_capital):
+        return False
+
     return True
+
+
+def _is_weekly_drawdown_paused(current_capital: float) -> bool:
+    """
+    Trip if the sum of last WEEKLY_DRAWDOWN_LOOKBACK trading days' realized P&L
+    is worse than -WEEKLY_DRAWDOWN_LIMIT_PCT × capital, OR if a previous trip
+    is still within its WEEKLY_DRAWDOWN_PAUSE_DAYS cooldown.
+    """
+    from datetime import timedelta
+
+    today = datetime.now(IST).date()
+    pause_cutoff = (today - timedelta(days=config.WEEKLY_DRAWDOWN_PAUSE_DAYS)).isoformat()
+    lookback_cutoff = (today - timedelta(days=config.WEEKLY_DRAWDOWN_LOOKBACK * 2)).isoformat()
+    # × 2 to span weekends; we'll then take the last N trading days from rows
+
+    with _get_conn() as conn:
+        # Check for an active pause from a previous trip
+        active_pause = conn.execute("""
+            SELECT date FROM daily_pnl
+            WHERE date >= :cutoff AND halted = 2
+            ORDER BY date DESC LIMIT 1
+        """, {"cutoff": pause_cutoff}).fetchone()
+        if active_pause:
+            logger.warning(
+                "Weekly drawdown pause active (triggered %s) — %d-day cooldown",
+                active_pause["date"], config.WEEKLY_DRAWDOWN_PAUSE_DAYS,
+            )
+            return True
+
+        # Compute last N trading days' net P&L
+        rows = conn.execute("""
+            SELECT date, realized_pnl FROM daily_pnl
+            WHERE date >= :cutoff AND date < :today
+              AND trades_count > 0
+            ORDER BY date DESC LIMIT :n
+        """, {
+            "cutoff": lookback_cutoff,
+            "today": today.isoformat(),
+            "n": config.WEEKLY_DRAWDOWN_LOOKBACK,
+        }).fetchall()
+
+    if len(rows) < config.WEEKLY_DRAWDOWN_LOOKBACK:
+        return False  # not enough history to judge
+
+    rolling_pnl = sum(r["realized_pnl"] for r in rows)
+    limit = current_capital * config.WEEKLY_DRAWDOWN_LIMIT_PCT
+
+    if rolling_pnl <= -abs(limit):
+        # Trip the circuit breaker — mark TODAY as halted=2 (weekly pause)
+        # so the cooldown window starts from today.
+        today_str = today.isoformat()
+        _ensure_today_row(today_str)
+        with _get_conn() as conn:
+            conn.execute(
+                "UPDATE daily_pnl SET halted = 2 WHERE date = :d", {"d": today_str}
+            )
+            conn.commit()
+        logger.critical(
+            "WEEKLY DRAWDOWN CIRCUIT: %d-day P&L ₹%.0f <= -₹%.0f (%.1f%% of capital) — "
+            "pausing for %d days",
+            config.WEEKLY_DRAWDOWN_LOOKBACK, rolling_pnl, limit,
+            config.WEEKLY_DRAWDOWN_LIMIT_PCT * 100, config.WEEKLY_DRAWDOWN_PAUSE_DAYS,
+        )
+        return True
+
+    return False
 
 
 def _halt_today() -> None:

@@ -35,6 +35,11 @@ _yfinance_failures: dict[str, int] = {}
 # Optional Kite client — set via set_kite_client() after authentication
 _kite_client = None
 
+# Real-time LTP cache — populated once per scan cycle via a single batch Kite
+# quote call in the main thread before ThreadPoolExecutor starts. Read-only during
+# parallel scan threads, so no locking needed.
+_kite_rt_ltp: dict[str, float] = {}
+
 # Re-entry guards — refreshed at the start of each scan_universe call.
 # Maps symbol → {"exit_timestamp": str, "exit_price": float, "count": int}
 # count = number of times symbol was traded today.
@@ -136,6 +141,33 @@ def set_kite_client(client) -> None:
     global _kite_client
     _kite_client = client
     logger.info("market_data: Kite client registered — will use Kite for OHLCV data")
+
+
+def get_rt_ltp(symbol: str) -> float:
+    """Return the cached real-time Kite LTP for a symbol (populated by refresh_kite_ltp)."""
+    return float(_kite_rt_ltp.get(symbol, 0.0))
+
+
+def refresh_kite_ltp(symbols: list[str]) -> int:
+    """
+    Batch-fetch real-time LTPs from Kite for all non-blacklisted universe symbols.
+    Called once per scan cycle in the main thread before ThreadPoolExecutor starts.
+    Results stored in _kite_rt_ltp and used by _scan_one to patch the last candle's
+    Close, eliminating yfinance's 15–20 minute delay for RSI and BB computation.
+    Returns the number of symbols resolved. Fails silently if Kite is unavailable.
+    """
+    global _kite_rt_ltp
+    if _kite_client is None:
+        return 0
+    try:
+        ltps = _kite_client.get_quotes(symbols)
+        _kite_rt_ltp = {s: p for s, p in ltps.items() if p and p > 0}
+        logger.info("Kite RT LTP: %d/%d symbols refreshed", len(_kite_rt_ltp), len(symbols))
+        return len(_kite_rt_ltp)
+    except Exception as exc:
+        logger.warning("Kite RT quote refresh failed: %s — indicators use yfinance data", exc)
+        _kite_rt_ltp = {}
+        return 0
 
 
 def is_fo_expiry_day() -> bool:
@@ -709,8 +741,12 @@ def _score_candidate(symbol: str, df: pd.DataFrame):
                 return "free_fall"
     except Exception:
         pass
-    volume    = last.get("Volume")
-    vol_ma    = last.get("Volume_MA_20")
+    # Use the last COMPLETED candle for volume — df.iloc[-1] is the current
+    # still-forming 5-min bar (seconds to minutes old) and always shows
+    # artificially low volume. df.iloc[-2] is the last closed candle.
+    # RSI/BB/price still use df.iloc[-1] (Kite-LTP-patched current close).
+    volume    = prev.get("Volume")
+    vol_ma    = prev.get("Volume_MA_20")
     rsi       = last.get("RSI_14")
 
     # Hard RSI ceiling — enforced here so no candidate above this reaches Claude.
@@ -787,8 +823,10 @@ def _score_candidate(symbol: str, df: pd.DataFrame):
         if k < 35 and pk < prev_d and k > d:   # crossover while oversold
             score += 3 * w.get("stoch_crossover", 1.0)
             stoch_signal = True
-        elif k < 20:                          # deeply oversold — partial credit
-            score += 1 * w.get("stoch_oversold", 1.0)
+            if k < 20:                        # deep oversold + crossover = bonus
+                score += 1 * w.get("stoch_oversold", 1.0)
+        elif k < 20:                          # deeply oversold without crossover
+            score += 2 * w.get("stoch_oversold", 1.0)  # was 1 — deep oversold deserves more than marginal crossover
 
     # Need at least one primary signal
     if not bb_signal and not stoch_signal:
@@ -858,15 +896,13 @@ def _score_candidate(symbol: str, df: pd.DataFrame):
         except Exception:
             pass
 
-        target = round(close + 1.5 * sl_distance, 2)         # always 1.5:1 reward-to-risk
+        target = round(close + config.TARGET_RR * sl_distance, 2)
 
-        # Reject if target move is too small to clear charges.
-        # SL distance < 0.5% of price means the setup is within intraday noise — the
-        # target will also be tiny (1.5× the SL) and Zerodha round-trip charges will
-        # consume most or all of the gross profit regardless of quantity.
-        target_move_pct = (target - close) / close
-        if target_move_pct < 0.005:
-            return f"target_too_small({target_move_pct*100:.2f}%<0.5%)"
+        # Reject setups inside intraday noise — if SL is closer than MIN_SL_DISTANCE_PCT
+        # the tick spread + brokerage drown the edge regardless of R:R.
+        sl_pct = sl_distance / close
+        if sl_pct < config.MIN_SL_DISTANCE_PCT:
+            return f"sl_too_tight({sl_pct*100:.2f}%<{config.MIN_SL_DISTANCE_PCT*100:.1f}%)"
     else:
         atr_mult  = 0.0   # flag: ATR unavailable, fell back to flat %
         stop_loss = round(close * 0.98, 2)
@@ -909,7 +945,7 @@ def _load_avoided_sectors_from_notes() -> set:
         note_date_str = latest.get("date", "")
         if note_date_str:
             note_date = date.fromisoformat(note_date_str)
-            if (datetime.now(IST).date() - note_date).days > 1:
+            if (datetime.now(IST).date() - note_date).days > 2:
                 return set()
         sector_notes = latest.get("sector_notes", {})
         return {s for s, note in sector_notes.items() if "avoid" in str(note).lower()}
@@ -961,6 +997,15 @@ def _scan_one(symbol: str) -> tuple[Optional[dict], str]:
         df = fetch_candles(symbol)
         if df is None:
             return None, "fetch_failed"
+
+        # Patch last candle Close with real-time Kite LTP to eliminate yfinance's
+        # 15–20 min delay. This makes RSI and BB computed on the current price, not
+        # the price from 15 minutes ago. Does not mutate the cache (copy-on-write).
+        rt_ltp = _kite_rt_ltp.get(symbol)
+        if rt_ltp and rt_ltp > 0 and not df.empty:
+            df = df.copy()
+            df.iloc[-1, df.columns.get_loc("Close")] = rt_ltp
+
         df = compute_indicators(df)
         result = _score_candidate(symbol, df)
         if isinstance(result, dict):
@@ -987,6 +1032,13 @@ def scan_universe(
     _yfinance_failures.clear()
     if _avoided_sectors:
         logger.info("Sector avoidance active (learning notes): %s", _avoided_sectors)
+
+    # Batch-fetch real-time LTPs from Kite before parallel scan begins.
+    # This is done in the main thread (thread-safe). Each _scan_one worker reads
+    # _kite_rt_ltp as read-only to patch its last candle Close with the current price.
+    _scan_symbols = [s for s in symbols if s not in config.MEAN_REVERSION_BLACKLIST]
+    refresh_kite_ltp(_scan_symbols)
+
     candidates = []
     rejections: dict[str, int] = {}
     try:
