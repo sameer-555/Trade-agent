@@ -30,6 +30,7 @@ def _get_conn() -> sqlite3.Connection:
         _conn = sqlite3.connect(config.DB_FILE, check_same_thread=False)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA busy_timeout=5000")
         _conn.execute("PRAGMA synchronous=NORMAL")
         _conn.execute("PRAGMA cache_size=-32000")
         _conn.execute("PRAGMA temp_store=MEMORY")
@@ -149,6 +150,16 @@ def get_today_pnl() -> dict:
     return dict(row) if row else {"realized_pnl": 0.0, "halted": 0, "trades_count": 0}
 
 
+def _breaches_daily_limit(realized: float, unrealized: float, loss_limit: float) -> bool:
+    """
+    True if today's losses breach the daily limit. Counts unrealized LOSSES
+    (never unrealized profit — that would mask realized losses). Without this,
+    4-6 open positions can bleed far past the daily limit before a single stop
+    actually fills.
+    """
+    return (realized + min(0.0, unrealized)) <= -abs(loss_limit)
+
+
 def check_limits(current_capital: float) -> bool:
     """
     Return True if trading is still allowed today.
@@ -164,9 +175,15 @@ def check_limits(current_capital: float) -> bool:
     loss_limit = current_capital * params["daily_loss_limit_pct"]
     realized = row.get("realized_pnl", 0.0)
 
-    if realized <= -abs(loss_limit):
+    unrealized = row.get("unrealized_pnl", 0.0) or 0.0
+    effective = realized + min(0.0, unrealized)
+
+    if _breaches_daily_limit(realized, unrealized, loss_limit):
         _halt_today()
-        logger.critical("Daily loss limit breached: ₹%.2f <= -₹%.2f", realized, loss_limit)
+        logger.critical(
+            "Daily loss limit breached: realized ₹%.2f + unrealized ₹%.2f = ₹%.2f <= -₹%.2f",
+            realized, min(0.0, unrealized), effective, loss_limit,
+        )
         return False
 
     # Weekly drawdown circuit breaker
@@ -287,12 +304,17 @@ def compute_trade_charges(entry_price: float, exit_price: float, quantity: int) 
 
 def auto_squareoff_all(kite_client) -> None:
     """
-    Close all open intraday positions via Kite MCP.
+    Close all open BOT positions via Kite MCP.
+    Scope: only MIS (intraday) positions whose symbol has an open journal trade —
+    never touches CNC holdings or manual positions in the same account.
     Cancels pending SL-M orders first to prevent double-exit (accidental shorts).
     Called when daily loss limit is hit or at 3:00pm squareoff time.
     """
-    logger.warning("Auto-squareoff: closing ALL open intraday positions")
+    import journal  # local import — avoids any module-load ordering issues
+
+    logger.warning("Auto-squareoff: closing all open bot (MIS + journaled) positions")
     try:
+        bot_symbols = {t["symbol"] for t in journal.get_open_trades()}
         # Build map of symbol → SL order_id for all active SL/SL-M orders
         orders = kite_client.get_orders()
         active_sl_by_symbol: dict[str, str] = {}
@@ -311,6 +333,15 @@ def auto_squareoff_all(kite_client) -> None:
             symbol = pos.get("tradingsymbol", "")
             qty = pos.get("quantity", 0)
             if qty == 0:
+                continue
+            product = (pos.get("product") or "").upper()
+            if product and product != "MIS":
+                logger.info("Squareoff: skipping %s — product %s is not intraday", symbol, product)
+                continue
+            if symbol not in bot_symbols:
+                logger.warning(
+                    "Squareoff: skipping %s — no open journal trade (not a bot position)", symbol
+                )
                 continue
 
             # Cancel SL first to avoid double-exit

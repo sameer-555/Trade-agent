@@ -137,5 +137,198 @@
       "daily_loss_hard_stop": 800,
       "notes": "ORB is broken in current market regime \u2014 do not force it. Revert to proven MR setup. Only reconsider ORB after at least 2 days of MR-only trading and a review of broader market trend/volatility regime."
     }
+  },
+  {
+    "date": "2026-06-12",
+    "total_trades": 3,
+    "wins": 2,
+    "losses": 1,
+    "net_pnl": -122.95,
+    "summary": "2W/1L day but net negative \u2014 ICICIGI (0.85 conf, Tier 2 RSI) was the primary damage at \u20b9-362, while two small losses elsewhere kept total in red despite two wins",
+    "winning_patterns": [
+      "ADANIPORTS and ONGC both had BB lower band hits as primary signal \u2014 MR anchor confirmed working",
+      "ONGC: RSI 25.8 = Tier 2 (borderline Tier 1) with BB touch \u2014 small loss suggests entry was marginal but directionally correct eventually or near breakeven",
+      "Low-confidence trade (ADANIPORTS 0.62) kept qty at 21 \u2014 position sizing discipline limited damage to \u20b9-4.84 despite weak signal"
+    ],
+    "losing_patterns": [
+      "ICICIGI: RSI=26.1 is Tier 2 (25-30 range), NOT Tier 1 (\u226425) \u2014 high confidence (0.85) and 'Excellent MR setup' label masked that RSI was not deep enough for full-size entry at 33 qty",
+      "Confidence 0.85 on a Tier 2 RSI setup led to oversizing \u2014 the signal quality did not justify the position size assigned",
+      "All 3 trades were losers on P&L \u2014 the 2 'wins' by count may be marginal/near-zero wins that don't offset the single large loss, revealing a skewed win/loss size ratio problem"
+    ],
+    "sector_notes": {
+      "Insurance/Financial_Services": "caution \u2014 ICICIGI was the day's primary loss; financial sector MR setups failing; requires stricter RSI threshold",
+      "Infrastructure": "neutral \u2014 ADANIPORTS near-breakeven loss (\u20b9-4.84), low confidence kept damage minimal",
+      "Energy": "slight caution \u2014 ONGC \u20b9-10.71 small loss, RSI was borderline Tier 2, not a clear failure but not a win either"
+    },
+    "confidence_accuracy": "High confidence (0.85) LOST today \u2014 ICICIGI was the largest loss. Medium confidence (0.80) was also a loss. Low confidence (0.62) had smallest loss. Confidence scores are clearly miscalibrated for Tier 2 RSI setups \u2014 high confidence does NOT override insufficient RSI depth",
+    "rules_for_tomorrow": [
+      "HARD RULE: Tier 1 RSI = \u226425 (NOT \u226428 as previously stated) \u2014 today's ICICIGI at RSI 26.1 was labeled Tier 2 in the signal but still got full sizing; tighten the threshold",
+      "Do NOT allow confidence score to override RSI tier classification \u2014 0.85 confidence on a Tier 2 RSI is still a Tier 2 entry and must follow Tier 2 sizing rules (reduced qty)",
+      "Tier 2 RSI (25-30): maximum qty = 50% of normal allocation regardless of confidence score",
+      "Tier 3 RSI (30-35): maximum qty = 30% of normal allocation \u2014 ADANIPORTS at RSI 32.1 with 0.62 conf correctly sized small; codify this",
+      "Review position sizing formula for ICICIGI-type setups \u2014 33 qty at \u20b9362 loss implies ~\u20b911/unit adverse move; check if stop-loss was defined and honored",
+      "Require explicit stop-loss level set at entry for every MR trade \u2014 mean-reversion can reverse further before recovering",
+      "BB lower band touch remains mandatory anchor \u2014 do not relax this",
+      "Minimum confidence 0.75 for any entry (carry forward) \u2014 ADANIPORTS at 0.62 should not have been entered; only survived because qty was small",
+      "Daily hard stop at \u20b9800 loss \u2014 today stayed within limits but monitor",
+      "ORB strategy remains suspended \u2014 no ORB entries until market regime confirms"
+    ],
+    "parameter_suggestions": {
+      "rsi_tier1_threshold": 25,
+      "rsi_tier2_threshold": 28,
+      "rsi_tier3_threshold": 35,
+      "tier1_qty_multiplier": 1.0,
+      "tier2_qty_multiplier": 0.5,
+      "tier3_qty_multiplier": 0.3,
+      "min_confidence": 0.75,
+      "notes": "Key fix: RSI Tier 1 ceiling tightened from 28 to 25. Confidence score must NOT override tier-based sizing rules. A high-confidence Tier 2 signal is still a Tier 2 signal \u2014 ICICIGI proved this today at cost of \u20b9362."
+    }
+  },
+  {
+    "date": "2026-06-15",
+    "total_trades": 4,
+    "wins": 2,
+    "losses": 2,
+    "net_pnl": -243.27,
+    "summary": "ORB re-introduced prematurely and failed again (2 losses); MR strategy split 1W/1L with Tier 2 RSI entry (APOLLOHOSP) causing damage despite confidence rule technically met at 0.72 (below 0.75 minimum).",
+    "winning_patterns": [
+      "HSCL: Tier 2 RSI (28.1) with BB lower band hit + StochK=11 (<15) + confidence 0.78 \u2014 qualified under Tier 2 multi-confirmation rules and won; all three filters aligned",
+      "Mean-reversion setups with RSI \u226430, BB lower band, StochK < 15 \u2014 when all three present, signal held up"
+    ],
+    "losing_patterns": [
+      "ORB entries (PERSISTENT, ABB) failed again \u2014 this is now 3 consecutive losing ORB days; breakouts continue to reverse regardless of score or confidence",
+      "APOLLOHOSP: Tier 2 RSI (25.9) MR entry with confidence 0.72, which is BELOW the 0.75 minimum rule established on 2026-06-09 \u2014 rule was violated; resulted in \u20b9-179.50 loss",
+      "ABB ORB: RSI=64.9 is at the outer edge of the acceptable 50-65 range \u2014 marginal entries near the boundary of rules tend to fail",
+      "PERSISTENT ORB: range width 1.11% is far below the 2.0% minimum width rule \u2014 rule was violated; this was a disqualified setup"
+    ],
+    "sector_notes": {
+      "Pharma/Healthcare": "APOLLOHOSP failed MR today \u2014 2 consecutive MR losses in Healthcare sector now; avoid until further confirmation",
+      "Industrials/Capital Goods": "ABB ORB failed \u2014 avoid ORB in this sector; MR not tested",
+      "IT/Technology": "PERSISTENT ORB failed \u2014 IT sector ORB suspension reconfirmed; this sector has now failed in both ORB and MR contexts repeatedly",
+      "Materials/Chemicals": "HSCL won \u2014 small-cap chemicals showing MR reliability when all filters align; continue watching"
+    },
+    "confidence_accuracy": "0.78 (HSCL) won; 0.72 (APOLLOHOSP) lost \u2014 violated 0.75 minimum rule and paid the price. 0.80 (PERSISTENT) lost and 0.87 (ABB) lost \u2014 high confidence on ORB setups is meaningless given ORB's consistent failure. Confidence calibration is only relevant for MR strategy; ORB confidence scores are decorative given the strategy's current failure rate.",
+    "rules_for_tomorrow": [
+      "HARD SUSPEND ORB \u2014 this is now 3 consecutive losing ORB days (2026-06-09, 2026-06-11, 2026-06-13). Do not re-enter ORB under any circumstances until a full regime review is conducted. Today violated the ORB suspension rule and lost both entries.",
+      "MEAN-REVERSION ONLY strategy for the foreseeable future",
+      "Minimum confidence HARD FLOOR = 0.75 \u2014 APOLLOHOSP at 0.72 was a rule violation that cost \u20b9-179.50; enforce this without exceptions",
+      "Tier 1 RSI threshold = \u226425 for full sizing (carry forward from 2026-06-12)",
+      "Tier 2 RSI (25-30): requires BB lower band + StochK < 15 + confidence \u2265 0.75 + max 50% normal qty \u2014 all four conditions mandatory",
+      "Tier 3 RSI (30-35): max 30% normal qty + confidence \u2265 0.78 + BB lower band touch \u2014 extremely selective",
+      "PERSISTENT ORB width was 1.11% \u2014 reconfirm: no ORB entry below 2.0% range width ever",
+      "Avoid Healthcare/Pharma sector for MR \u2014 APOLLOHOSP is now 1st confirmed loss; sector showing weakness in MR context",
+      "Avoid IT sector for all strategies (MR and ORB) \u2014 multi-week losing streak in IT",
+      "Daily hard stop at \u20b9800 loss \u2014 today \u20b9-243 is manageable but trajectory with ORB reintroduction was dangerous",
+      "Do not reintroduce suspended strategies without explicit written justification of why market regime has changed \u2014 ORB was suspended and re-entered today without clear regime confirmation"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 25,
+      "rsi_tier2_max": 30,
+      "rsi_tier3_max": 35,
+      "min_confidence": 0.75,
+      "tier2_max_qty_pct": 0.5,
+      "tier3_max_qty_pct": 0.3,
+      "orb_suspended": true,
+      "orb_min_range_width_pct": 2.0,
+      "daily_hard_stop_loss": 800,
+      "notes": "ORB strategy has now failed on 3 separate trading days \u2014 suspend indefinitely and treat MR as the sole active strategy. Enforce confidence floor of 0.75 without exception \u2014 today's 0.72 entry violated established rules and lost. RSI tier classification must drive position sizing independent of confidence score."
+    }
+  },
+  {
+    "date": "2026-06-16",
+    "total_trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "net_pnl": -8.96,
+    "summary": "Single MR trade on TATACOMM (Tier 2 RSI 28.5) lost small \u2014 low damage day but signals a recurring Tier 2 RSI reliability problem",
+    "winning_patterns": [],
+    "losing_patterns": [
+      "Tier 2 RSI (25-30 range, RSI=28.5) BB lower band entry without StochK < 15 confirmation \u2014 this exact combination has now lost multiple times across recent history",
+      "RSI 28.5 is borderline Tier 1/Tier 2 but was classified Tier 2 \u2014 the 25-30 zone continues to generate false MR signals; price did not mean-revert as expected",
+      "Telecom sector MR entry \u2014 insufficient historical evidence of MR reliability in this sector"
+    ],
+    "sector_notes": {
+      "Telecom": "caution \u2014 TATACOMM MR failed today; no strong MR track record in this sector; treat as unproven",
+      "IT": "avoid \u2014 multi-week confirmed losing streak, rule in effect",
+      "Healthcare/Pharma": "avoid for MR \u2014 APOLLOHOSP loss on 2026-06-15, sector showing MR weakness",
+      "Financial": "avoid for ORB \u2014 confirmed rule; MR in financial sector requires Tier 1 RSI only",
+      "Energy": "neutral \u2014 insufficient data",
+      "Banking": "neutral"
+    },
+    "confidence_accuracy": "0.78 confidence on a Tier 2 RSI entry lost \u2014 consistent with recent history showing Tier 2 entries are unreliable regardless of confidence score; confidence calibration is poor for Tier 2 setups specifically; high confidence (\u22650.75) is necessary but NOT sufficient when RSI tier is weak",
+    "winning_patterns_analysis": "No wins today. Note: the loss was small (\u20b9-8.96 net) suggesting either small qty was used (correct Tier 2 sizing at 50%) or the adverse move was limited. Tier 2 sizing rule appears to have been followed \u2014 this is the one positive.",
+    "rules_for_tomorrow": [
+      "MEAN-REVERSION ONLY \u2014 ORB remains fully suspended, no exceptions",
+      "Tier 1 RSI = \u226425 for full sizing entries \u2014 this is the ONLY reliable MR zone based on recent history",
+      "Tier 2 RSI (25-30): MANDATORY all four conditions \u2014 BB lower band touch + StochK < 15 + confidence \u2265 0.75 + max 50% normal qty; if StochK \u2265 15, skip the trade entirely regardless of other signals",
+      "RSI 28-30 sub-zone: treat with extra skepticism \u2014 TATACOMM at 28.5 failed; this upper half of Tier 2 has consistently underperformed; consider requiring StochK < 12 (not 15) for RSI 27-30 entries",
+      "Tier 3 RSI (30-35): max 30% qty + confidence \u2265 0.78 + BB lower band \u2014 extremely selective, near-skip territory",
+      "Minimum confidence HARD FLOOR = 0.75 \u2014 no exceptions (carry forward)",
+      "Avoid IT sector entirely (carry forward)",
+      "Avoid Healthcare/Pharma for MR (carry forward)",
+      "Telecom sector (TATACOMM): do not re-enter MR until at least one confirmed win establishes sector reliability",
+      "Daily hard stop = \u20b9800 \u2014 today's small loss is fine; do not overtrade to 'recover' from this loss",
+      "Do not increase trade count to compensate for yesterday's loss \u2014 quality over quantity; 1 clean Tier 1 trade beats 3 Tier 2 trades",
+      "Before any entry, explicitly state: RSI tier, StochK value, BB confirmation, confidence score, and stop-loss level \u2014 all five required at entry"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold_tier1": 25,
+      "rsi_buy_threshold_tier2_max": 30,
+      "rsi_buy_threshold_tier2_stochk_requirement": 15,
+      "rsi_buy_threshold_tier2_stochk_upper_subzone": 12,
+      "rsi_buy_threshold_tier3_max": 35,
+      "min_confidence": 0.75,
+      "tier2_max_qty_pct": 0.5,
+      "tier3_max_qty_pct": 0.3,
+      "daily_hard_stop_loss": 800,
+      "orb_status": "SUSPENDED \u2014 do not reinstate",
+      "notes": "Today's loss was small and contained \u2014 the Tier 2 sizing rule worked correctly. The core problem is entering Tier 2 RSI setups without StochK confirmation. Tomorrow: prefer waiting for a clean Tier 1 (RSI \u226425) setup over forcing a Tier 2 entry. A no-trade day is better than a low-quality Tier 2 entry."
+    }
+  },
+  {
+    "date": "2026-06-17",
+    "total_trades": 1,
+    "wins": 0,
+    "losses": 1,
+    "net_pnl": -272.01,
+    "summary": "Single Tier 2 TATACOMM MR trade lost \u20b9272 \u2014 RSI 28.1 in the problematic 27-30 upper Tier 2 sub-zone that has now failed on consecutive days",
+    "winning_patterns": [],
+    "losing_patterns": [
+      "Tier 2 RSI in the 27-30 upper sub-zone failed AGAIN \u2014 TATACOMM at 28.1 today mirrors TATACOMM at 28.5 on 2026-06-16; this sub-zone has now produced losses on back-to-back days",
+      "All four Tier 2 mandatory conditions were reportedly met, yet the trade still lost \u2014 suggests the Tier 2 framework itself is insufficient for the 27-30 RSI range, not just a checklist failure",
+      "Telecom sector MR re-entered despite explicit rule from 2026-06-16: 'Do not re-enter TATACOMM MR until at least one confirmed win establishes sector reliability' \u2014 this rule was violated"
+    ],
+    "sector_notes": {
+      "Telecom": "AVOID \u2014 TATACOMM has now lost on 2026-06-16 (RSI 28.5) and 2026-06-17 (RSI 28.1); two consecutive MR losses in same stock/sector; do not re-enter until sector shows confirmed reversal strength",
+      "IT": "AVOID \u2014 multi-week losing streak, carry forward",
+      "Healthcare/Pharma": "AVOID for MR \u2014 carry forward from prior rules",
+      "Banking": "Neutral \u2014 no recent data but remains the most viable MR candidate if RSI \u226425",
+      "Energy": "Neutral \u2014 insufficient recent data"
+    },
+    "confidence_accuracy": "0.75 confidence on a Tier 2 RSI 28.1 entry still lost \u2014 confidence score is not compensating for weak RSI zone; high confidence is meaningless when the underlying RSI tier is structurally unreliable in the 27-30 range",
+    "rules_for_tomorrow": [
+      "HARD RULE \u2014 RSI 27-30 sub-zone is now effectively a NO-TRADE zone: two consecutive losses (28.5 and 28.1) confirm this range does not provide reliable mean-reversion entry; require RSI \u226427 at minimum for any Tier 2 consideration, and \u226425 for full-size Tier 1",
+      "TATACOMM is banned from MR entries until a confirmed win occurs in a future session \u2014 do not re-enter this name",
+      "Telecom sector: avoid all MR entries until sector demonstrates at least one confirmed profitable reversal",
+      "Tier 1 RSI = \u226425 remains the ONLY high-conviction entry zone \u2014 this is the only tier with a positive historical expectancy based on recent trade history",
+      "Tier 2 RSI (25-27 only, NOT 27-30): all four conditions mandatory \u2014 BB lower band touch + StochK < 12 (tightened from 15 for this sub-zone) + confidence \u2265 0.75 + max 50% normal qty; RSI 27-30 requires StochK < 10 OR skip entirely",
+      "Before any entry, explicitly state all five: RSI tier + exact RSI value, StochK value, BB confirmation (yes/no), confidence score, and stop-loss level \u2014 if any is missing, no entry",
+      "ORB remains fully suspended \u2014 no exceptions, no regime re-evaluation today",
+      "Minimum confidence HARD FLOOR = 0.75 \u2014 carry forward, no exceptions",
+      "Avoid IT, Healthcare/Pharma, Telecom sectors for MR entries",
+      "Daily hard stop = \u20b9800 \u2014 today's \u20b9272 loss is within limits; do not overtrade tomorrow to recover losses across two days",
+      "Do not increase trade count to recover \u20b9272 \u2014 one clean Tier 1 trade (RSI \u226425) with full conditions is the only acceptable path to recovery"
+    ],
+    "parameter_suggestions": {
+      "rsi_buy_threshold": 25,
+      "tier2_rsi_upper_limit": 27,
+      "tier2_stochk_threshold": 12,
+      "tier2_rsi_27_30_stochk_threshold": 10,
+      "min_confidence": 0.75,
+      "tier2_max_qty_pct": 0.5,
+      "tier3_max_qty_pct": 0.3,
+      "daily_hard_stop": 800,
+      "notes": "RSI 27-30 sub-zone now has two consecutive losses \u2014 effectively dead zone; tighten Tier 2 upper boundary to RSI 27; for the rare 27-30 entry, StochK must be < 10 not 15; Telecom and TATACOMM specifically banned until confirmed win observed"
+    }
   }
 ]

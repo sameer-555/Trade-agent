@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
+import config
+
 IST = ZoneInfo("Asia/Kolkata")
 SQUAREOFF_TIME = dtime(15, 0)   # 3:00pm IST — must exit by here
 SIGNAL_CUTOFF  = dtime(14, 30)  # no new entries after 2:30pm (< 30min left)
@@ -241,6 +243,14 @@ def backtest_symbol(symbol: str, min_score: int = 8) -> list[dict]:
             # Scan forward to check target/SL hit, max gain/loss
             target_hit = sl_hit = False
             max_gain = max_loss = 0.0
+            # NEW EXIT (2026-06-17 strategy): full position out at +1.0R target,
+            # hard -1R ATR stop, R = entry - sl_price (= 1.5×ATR). Bar-by-bar so
+            # we know which hit FIRST; ties within a bar resolve to the stop
+            # (conservative). If neither hits by squareoff, exit 3pm close in R.
+            R_price = entry_price - sl_price
+            _SWEEP = (1.0, 1.25, 1.5, 2.0, 2.5)
+            _tgt_px = {rr: entry_price + rr * R_price for rr in _SWEEP}
+            sweep_r = {rr: None for rr in _SWEEP}
             for j in range(i + 1, sq_idx + 1):
                 h, l = float(highs[j]), float(lows[j])
                 max_gain = max(max_gain, (h - entry_price) / entry_price * 100)
@@ -249,6 +259,18 @@ def backtest_symbol(symbol: str, min_score: int = 8) -> list[dict]:
                     target_hit = True
                 if not sl_hit and l <= sl_price:
                     sl_hit = True
+                if R_price > 0:
+                    stopped = l <= sl_price
+                    for rr in _SWEEP:
+                        if sweep_r[rr] is None:
+                            if stopped:            # ties → stop (conservative)
+                                sweep_r[rr] = -1.0
+                            elif h >= _tgt_px[rr]:
+                                sweep_r[rr] = rr
+            for rr in _SWEEP:
+                if sweep_r[rr] is None:
+                    sweep_r[rr] = ((exit_close - entry_price) / R_price) if R_price > 0 else 0.0
+            newexit_r = sweep_r[config.TARGET_RR]
 
             rsi   = float(row["rsi"])
             rsi_band = (
@@ -279,6 +301,8 @@ def backtest_symbol(symbol: str, min_score: int = 8) -> list[dict]:
                 "hit_sl":      int(sl_hit),
                 "max_gain":    round(max_gain, 3),
                 "max_loss":    round(max_loss, 3),
+                "newexit_r":   round(newexit_r, 3),
+                "sweep_r":     {rr: round(v, 3) for rr, v in sweep_r.items()},
             })
 
     return trades

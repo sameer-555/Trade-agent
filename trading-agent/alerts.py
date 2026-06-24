@@ -16,9 +16,12 @@ import json
 import logging
 import os
 import queue
+import re
+import smtplib
 import threading
 import time
 from datetime import datetime
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -126,6 +129,16 @@ def _send_to_recipient(recipient: dict, html_message: str) -> bool:
         with _rate_lock:
             _last_sent[chat_id] = time.time()  # correct to actual send time, prevents drift
 
+    # Telegram hard limit is 4096 chars — an over-long message fails with HTTP 400
+    # and would be dropped entirely after one retry. Truncate at a line boundary
+    # (formatting tags in our messages are mostly line-scoped) instead.
+    if len(html_message) > 4000:
+        cut = html_message[:4000]
+        nl = cut.rfind("\n")
+        if nl > 0:
+            cut = cut[:nl]
+        html_message = cut + "\n…(truncated)"
+
     url = TELEGRAM_API.format(token=token)
     try:
         resp = requests.post(
@@ -136,6 +149,14 @@ def _send_to_recipient(recipient: dict, html_message: str) -> bool:
         if resp.status_code == 200 and resp.json().get("ok"):
             logger.info("Telegram alert sent to %s", name)
             return True
+        # Malformed HTML (e.g. a tag unbalanced by truncation) → resend as plain
+        # text rather than losing the alert entirely.
+        if resp.status_code == 400 and "parse" in resp.text.lower():
+            plain = re.sub(r"<[^>]+>", "", html_message)
+            resp = requests.post(url, json={"chat_id": chat_id, "text": plain}, timeout=15)
+            if resp.status_code == 200 and resp.json().get("ok"):
+                logger.warning("Telegram alert to %s sent as PLAIN TEXT (HTML parse failed)", name)
+                return True
         logger.warning(
             "Telegram alert to %s failed: HTTP %d — %s",
             name, resp.status_code, resp.text[:300],
@@ -146,26 +167,85 @@ def _send_to_recipient(recipient: dict, html_message: str) -> bool:
         return False
 
 
+def _email_configured() -> bool:
+    return bool(os.environ.get("EMAIL_ADDRESS") and os.environ.get("EMAIL_APP_PASSWORD"))
+
+
+def send_email(html_message: str) -> bool:
+    """
+    Send one alert via Gmail SMTP — the backup channel for when Telegram is
+    unreachable (e.g. Airtel DNS/IP-blocks api.telegram.org). Gmail SMTP is not
+    blocked. No-op (returns False) unless EMAIL_ADDRESS + EMAIL_APP_PASSWORD are
+    set in the environment. Sends to the same address it sends from.
+    """
+    addr = os.environ.get("EMAIL_ADDRESS", "")
+    pw   = os.environ.get("EMAIL_APP_PASSWORD", "")
+    if not addr or not pw:
+        return False
+    plain = re.sub(r"<[^>]+>", "", html_message).strip()
+    first = plain.splitlines()[0] if plain else "alert"
+    msg = EmailMessage()
+    msg["Subject"] = "[Trading Bot] " + first[:90]
+    msg["From"] = addr
+    msg["To"] = addr
+    msg.set_content(plain)
+    # Retry transient failures (e.g. the 2026-06-19 DNS blip that dropped an alert).
+    for attempt in range(3):
+        try:
+            with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as s:
+                s.starttls()
+                s.login(addr, pw)
+                s.send_message(msg)
+            logger.info("Email alert sent to %s", addr)
+            return True
+        except Exception as exc:
+            if attempt < 2:
+                logger.warning("Email send attempt %d failed (%s) — retrying", attempt + 1, exc)
+                time.sleep(3)
+            else:
+                logger.error("Email send failed after retries: %s", exc)
+    return False
+
+
+def flush(timeout: float = 30.0) -> None:
+    """Block until the alert queue drains — for one-shot scripts that would
+    otherwise exit and kill the daemon sender thread mid-send."""
+    deadline = time.time() + timeout
+    while not _alert_queue.empty() and time.time() < deadline:
+        time.sleep(0.5)
+    time.sleep(3)   # grace for the in-flight Telegram + email send to finish
+
+
 def _sender_worker() -> None:
     """
     Background daemon thread: drain _alert_queue and send via Telegram.
-    One retry after 60 s for any failed send.
+    One retry after 60 s; if that also fails, fall back to email so a Telegram
+    outage (Airtel block) doesn't silently drop your reports.
     """
     while True:
         try:
             recipient, html_message, attempt = _alert_queue.get()
-            success = _send_to_recipient(recipient, html_message)
-            if not success and attempt == 0:
-                # Schedule one retry via a Timer so the worker stays free
+            tg_ok = _send_to_recipient(recipient, html_message)
+
+            # Email goes out IN PARALLEL with Telegram (both channels every alert),
+            # once per message — only on the first attempt, so the Telegram retry
+            # below doesn't double-email. No-op until EMAIL_ADDRESS + EMAIL_APP_PASSWORD
+            # are set in .env.
+            if attempt == 0 and _email_configured():
+                send_email(html_message)
+
+            if not tg_ok and attempt == 0:
+                # Telegram failed — retry it once (email already went, if configured)
                 t = threading.Timer(
                     60.0, _alert_queue.put, args=[(recipient, html_message, 1)]
                 )
                 t.daemon = True
                 t.start()
-            elif not success:
+            elif not tg_ok:
                 logger.warning(
-                    "Retry Telegram alert also failed for %s — dropping",
+                    "Telegram delivery failed for %s after retry (email %s)",
                     recipient.get("name"),
+                    "sent" if _email_configured() else "NOT configured — set EMAIL_* in .env",
                 )
         except Exception as exc:
             logger.error("Alert sender worker error: %s", exc)
@@ -210,9 +290,18 @@ def _send_reply(chat_id: str, html: str) -> None:
 def _handle_command(chat_id: str, text: str) -> None:
     global _paused
 
-    # All commands and chat are restricted to the owner for security
+    # All commands and chat are restricted to the owner for security.
+    # FAIL CLOSED: if owner_chat_id is missing/unreadable, nobody gets access —
+    # otherwise anyone who finds the bot could chat and change risk params.
     owner = _get_owner_chat_id()
-    if owner and chat_id != owner:
+    if not owner:
+        logger.warning(
+            "owner_chat_id not set in %s — ignoring message from chat_id=%s "
+            "(set owner_chat_id to enable Telegram commands)",
+            config.ALERTS_CONFIG_FILE, chat_id,
+        )
+        return
+    if chat_id != owner:
         logger.debug("Ignoring message from non-owner chat_id=%s", chat_id)
         return
 

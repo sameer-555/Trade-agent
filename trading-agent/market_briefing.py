@@ -70,12 +70,19 @@ def generate_briefing() -> dict:
     # ------------------------------------------------------------------
     opportunities = []
 
+    # Rank against the LIVE universe (seed + promoted dynamic adds)
+    try:
+        import market_scanner
+        active_universe = set(market_scanner.get_active_universe())
+    except Exception:
+        active_universe = set(config.STOCK_UNIVERSE)
+
     for symbol, profile in profiles.items():
         if profile["status"] not in ("strong", "neutral"):
             continue
         if symbol in config.MEAN_REVERSION_BLACKLIST:
             continue
-        if symbol not in config.STOCK_UNIVERSE:
+        if symbol not in active_universe:
             continue
 
         sector      = config.SECTOR_MAP.get(symbol, "Other")

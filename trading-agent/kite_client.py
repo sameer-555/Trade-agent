@@ -639,3 +639,126 @@ class KiteClient:
             return
         self._call("cancel_order", {"order_id": order_id, "variety": variety})
         logger.info("Cancelled order %s", order_id)
+
+    # ------------------------------------------------------------------
+    # GTT (Good-Till-Triggered) — persistent exchange-side exits for SWING.
+    #
+    # An intraday SL-M order is cancelled by the exchange at end of day. A swing
+    # position is held for days, so its stop/target must live on the exchange
+    # independently of whether this bot is running. A GTT does exactly that:
+    # it sits for up to a year and fires an order when price hits a trigger.
+    #
+    # For a long swing exit we use a TWO-LEG OCO (one-cancels-other) GTT:
+    #   leg 1 (stop):   SELL when price falls to stop_trigger
+    #   leg 2 (target): SELL when price rises to target_trigger
+    # Whichever fires first cancels the other. Set once at entry, then forget.
+    #
+    # NOTE: Kite GTT places LIMIT orders (not MARKET). The stop leg's limit is
+    # set a touch BELOW its trigger so it still fills if price ticks through.
+    # ------------------------------------------------------------------
+
+    def place_gtt_oco(
+        self,
+        symbol: str,
+        exchange: str,
+        quantity: int,
+        last_price: float,
+        stop_trigger: float,
+        target_trigger: float,
+        action: str = "SELL",
+        limit_buffer_pct: float = 0.003,
+    ) -> str:
+        """
+        Place a two-leg OCO GTT (stop + target) for a delivery (CNC) swing exit.
+        Returns the GTT trigger id (string).
+        """
+        if config.DRY_RUN:
+            fake_id = f"DRYRUN_GTT_{symbol}_{int(time.time())}"
+            logger.info(
+                "[DRY RUN] Would place OCO GTT %s x%d stop=₹%.2f target=₹%.2f (ltp=₹%.2f) — %s",
+                symbol, quantity, stop_trigger, target_trigger, last_price, fake_id,
+            )
+            return fake_id
+
+        def _leg(trigger: float, is_stop: bool) -> dict:
+            # Stop leg: limit slightly below trigger so it fills through a gap.
+            # Target leg: limit at the trigger (we're happy to sell at target).
+            limit = trigger * (1 - limit_buffer_pct) if is_stop else trigger
+            return {
+                "transaction_type": action.upper(),
+                "quantity": quantity,
+                "order_type": "LIMIT",
+                "product": "CNC",
+                "price": round(limit, 2),
+            }
+
+        tool_input: dict[str, Any] = {
+            "trigger_type": "two-leg",
+            "tradingsymbol": symbol,
+            "exchange": exchange,
+            "trigger_values": [round(stop_trigger, 2), round(target_trigger, 2)],
+            "last_price": round(last_price, 2),
+            "orders": [_leg(stop_trigger, True), _leg(target_trigger, False)],
+        }
+        result = self._call("place_gtt_order", tool_input)
+        gtt_id = str(
+            result.get("trigger_id") or result.get("id")
+            or result.get("data", {}).get("trigger_id", "")
+        ) if isinstance(result, dict) else ""
+        if not gtt_id:
+            raise KiteConnectionError(f"place_gtt_oco returned no trigger_id: {result}")
+        logger.info("Placed OCO GTT %s x%d stop=%.2f target=%.2f — gtt_id=%s",
+                    symbol, quantity, stop_trigger, target_trigger, gtt_id)
+        return gtt_id
+
+    def modify_gtt_oco(
+        self,
+        gtt_id: str,
+        symbol: str,
+        exchange: str,
+        quantity: int,
+        last_price: float,
+        stop_trigger: float,
+        target_trigger: float,
+        action: str = "SELL",
+        limit_buffer_pct: float = 0.003,
+    ) -> str:
+        """Modify an existing OCO GTT — used to trail the stop up as price rises."""
+        if config.DRY_RUN:
+            logger.info("[DRY RUN] Would modify GTT %s — stop=₹%.2f target=₹%.2f",
+                        gtt_id, stop_trigger, target_trigger)
+            return gtt_id
+
+        def _leg(trigger: float, is_stop: bool) -> dict:
+            limit = trigger * (1 - limit_buffer_pct) if is_stop else trigger
+            return {
+                "transaction_type": action.upper(),
+                "quantity": quantity,
+                "order_type": "LIMIT",
+                "product": "CNC",
+                "price": round(limit, 2),
+            }
+
+        tool_input: dict[str, Any] = {
+            "trigger_id": gtt_id,
+            "trigger_type": "two-leg",
+            "tradingsymbol": symbol,
+            "exchange": exchange,
+            "trigger_values": [round(stop_trigger, 2), round(target_trigger, 2)],
+            "last_price": round(last_price, 2),
+            "orders": [_leg(stop_trigger, True), _leg(target_trigger, False)],
+        }
+        self._call("modify_gtt_order", tool_input)
+        logger.info("Modified GTT %s — stop=%.2f target=%.2f", gtt_id, stop_trigger, target_trigger)
+        return gtt_id
+
+    def delete_gtt(self, gtt_id: str) -> None:
+        if config.DRY_RUN:
+            logger.info("[DRY RUN] Would delete GTT %s", gtt_id)
+            return
+        self._call("delete_gtt_order", {"trigger_id": gtt_id})
+        logger.info("Deleted GTT %s", gtt_id)
+
+    def get_gtts(self) -> list[dict]:
+        """List active GTT triggers — used on restart to reconcile swing exits."""
+        return self._as_list(self._call("get_gtts", {}), "triggers", "get_gtts")

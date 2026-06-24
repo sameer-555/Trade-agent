@@ -130,14 +130,23 @@ DRY_RUN_SLM_SLIPPAGE_BPS: float = 8.0   # stop-loss triggers — worse, gap-driv
 
 # ---------------------------------------------------------------------------
 # Agent-adjustable parameters (Claude may override within bounds below)
-# These are the *current session* values; reset to defaults each morning.
+# These are the *current session* values. The morning reset restores them to
+# DEFAULT_RISK_PARAMS, then re-applies any explicit owner overrides from
+# runtime_overrides.json (set via Telegram) — Claude's in-session changes
+# never survive past one trading day.
 # ---------------------------------------------------------------------------
-AGENT_RISK_PARAMS: dict = {
+DEFAULT_RISK_PARAMS: dict = {
     "daily_loss_limit_pct": 0.10,
     "position_size_pct": 0.25,
     "per_trade_stop_loss_pct": 0.02,
     "max_open_positions": 4,
 }
+AGENT_RISK_PARAMS: dict = dict(DEFAULT_RISK_PARAMS)
+
+# Emergency stop placed on recovered/orphaned positions when the original
+# ATR-based SL is unknown. This is a PRICE distance below LTP/avg price —
+# distinct from per_trade_stop_loss_pct, which is capital-at-risk sizing.
+EMERGENCY_SL_PRICE_PCT: float = 0.02
 
 # ---------------------------------------------------------------------------
 # Hard limits — Claude CANNOT exceed these under any circumstances
@@ -172,20 +181,28 @@ DAY_TYPE_VIX_TREND: float = 18.0       # VIX > 18 → trend signal
 DAY_TYPE_ADX_TREND: float = 30.0       # ADX > 30 at open → trend signal
 
 # ---------------------------------------------------------------------------
-# Reward-to-risk model — rebuilt 2026-06-10 after audit found R:R=1:1 → no edge
+# Reward-to-risk model — REBUILT 2026-06-17 from live MFE/MAE data (n=8 clean).
 #
-# Two-phase MR exit:
-#   Phase 1 (entry → +1R):  full position, SL at initial level
-#   Phase 2 (after partial): half position runs to target with breakeven SL → trail
+# What the excursion data showed: every winner reached ~+1.0 to +1.4R and then
+# REVERSED; the two-phase "book half at +1R, run the rest to 2.5R" exit gave the
+# runner straight back through the breakeven stop (avg winner ended ~+0.5R or
+# less, e.g. TATACOMM peaked +1.4R and finished -0.09R). Mean-reversion bounces
+# pop and fade — they do not trend to 2.5R. So: TAKE THE BOUNCE.
 #
-# Expected payoff per trade @ assumed 38% WR / 12% reach-target / 26% partial only:
-#   38% × (partial 1R + runner trail ≈ 1.5R weighted) → +~1.75R
-#   62% × -1R full stop
-#   Net: ~-0.05R, still negative — but signal-quality fixes (#4+) push WR to 45%+
+# New exit: FULL position out at a fixed +1.2R target, hard -1R ATR stop, and a
+# trailing stop that activates at +1R as a backstop if the target isn't reached.
+# No partial, no breakeven-scratch. Two clean outcomes: +1.2R win or -1R loss.
 # ---------------------------------------------------------------------------
-TARGET_RR: float = 2.5                  # MR hard target = entry + 2.5 × SL distance
-PARTIAL_PROFIT_RR: float = 1.0          # book 50% at +1R (was 1.5 — too late, capped winners)
-MIN_SL_DISTANCE_PCT: float = 0.003      # skip setup if SL closer than 0.3% (intraday noise)
+TARGET_RR: float = 1.0                  # MR hard target = entry + 1.0 × SL distance (full exit).
+                                        # All 8 sampled winners peaked ≥+1.0R, so booking AT +1.0R
+                                        # captures every one. Take the bounce; don't wait for more
+                                        # (the data shows they fade). Hard -1R ATR stop on the loss
+                                        # side; the trail is just a backstop if a cycle misses the
+                                        # exact target touch.
+ENABLE_PARTIAL_BOOKING: bool = False    # was the source of the runner-scratch leak — OFF
+PARTIAL_PROFIT_RR: float = 1.0          # (unused while ENABLE_PARTIAL_BOOKING is False)
+MIN_SL_DISTANCE_PCT: float = 0.004      # 0.3% → 0.4%: tighter stops make the trade so small
+                                        # that round-trip charges eat the whole edge
 
 # ---------------------------------------------------------------------------
 # Tier-based position sizing (data-driven, intraday-corrected)
@@ -211,6 +228,23 @@ TIER_SIZE_MULT_T3: float = 0.50   # RSI 30-33 — DOWNSIZE: marginal in both sam
 TRAILING_SL_PCT: float = 0.015           # ORB trail: 1.5% below current price
 TRAILING_SL_ATR_MULT: float = 1.0        # MR trail: 1.0× ATR (was 0.5 — too tight, knocked out winners)
 TRAILING_SL_ACTIVATION_RR: float = 1.0   # activate trail only at +1R (was +0.5% absolute)
+
+# ---------------------------------------------------------------------------
+# SWING TRADING (2026-06-18 pivot) — the only strategy that backtested net-
+# profitable after costs (backtest_swing.py: +0.05R net over 5yr, 1645 setups).
+# Same oversold signal (BB-lower + RSI≤33 + volume) but on DAILY candles, held
+# in DELIVERY (CNC) for up to MAX_HOLD days, with a persistent GTT stop/target.
+# ---------------------------------------------------------------------------
+SWING_MODE: bool = True                   # master switch: run swing, not intraday
+SWING_CANDLE_INTERVAL: str = "1d"
+SWING_LOOKBACK_DAYS: int = 150            # ~100 trading days — enough for BB(20)/RSI(14) on daily
+SWING_STOP_PCT: float = 0.05             # 5% stop below entry (the value validated in the backtest)
+SWING_TARGET_RR: float = 2.0             # exit target at +2R (sweep: 2-3R best net)
+SWING_MAX_HOLD_DAYS: int = 10            # force-exit after this many trading days
+SWING_MAX_POSITIONS: int = 5             # delivery is full cash (no leverage) → cap concurrent holds
+SWING_RISK_PCT: float = 0.01            # risk 1% of capital per trade (→ ~20% position at 5% stop)
+SWING_SCAN_HOUR: int = 15                # run the once-daily scan at 15:20 IST (near close)
+SWING_SCAN_MINUTE: int = 20
 
 # ---------------------------------------------------------------------------
 # Kite MCP endpoint
@@ -278,6 +312,31 @@ CLAUDE_ROUTINE_MODEL: str = "claude-sonnet-4-6"  # Telegram agent, learning, hol
 CLAUDE_ENTRY_MODEL: str = "claude-sonnet-4-6"   # new trade entry decisions
 
 # ---------------------------------------------------------------------------
+# Claude API cost tracking — the bot must out-earn its own brain.
+# USD per million tokens (input, output); verified against Anthropic pricing
+# 2026-06-12. Unknown models fall back to the Sonnet rate.
+# ---------------------------------------------------------------------------
+CLAUDE_PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {
+    "claude-sonnet-4-6": (3.00, 15.00),
+    "claude-haiku-4-5": (1.00, 5.00),
+    "claude-opus-4-8": (5.00, 25.00),
+}
+CLAUDE_PRICING_DEFAULT: tuple[float, float] = (3.00, 15.00)
+USD_INR_RATE: float = 88.0   # update occasionally; precision doesn't matter much here
+
+# ---------------------------------------------------------------------------
+# Kill criteria — the pre-committed go/no-go decision rule.
+# Clean data starts 2026-06-12: honest SL simulation (gap fills + slippage +
+# intra-cycle dips) and the risk-cap fix both landed that day; trades before
+# then are not comparable. The daily summary tracks progress toward this.
+# ---------------------------------------------------------------------------
+KILL_CRITERIA: dict = {
+    "clean_data_start": "2026-06-12",   # count trades from this date only
+    "min_trades": 150,                  # decision point: n trades...
+    "min_expectancy_r": 0.0,            # ...if expectancy still below this → stop/redesign
+}
+
+# ---------------------------------------------------------------------------
 # Daily profit target — stop new entries once hit, protect the gain
 # ---------------------------------------------------------------------------
 DAILY_PROFIT_TARGET_PCT: float = 0.03    # 3% of capital — gives full trading day before locking in
@@ -290,7 +349,7 @@ TIME_STOP_FLAT_THRESHOLD: float = 0.003  # "flat" = P&L within ±0.3% of entry
 SECTOR_COLLAPSE_PCT: float = 0.025       # sector down >2.5% today AND trade underwater → exit
 
 # ---------------------------------------------------------------------------
-# Sector map — used for diversification gate (max 1 position per sector)
+# Sector map — used for the diversification gate (MAX_POSITIONS_PER_SECTOR)
 # and sector-collapse mechanical exit detection
 # ---------------------------------------------------------------------------
 SECTOR_MAP: dict[str, str] = {

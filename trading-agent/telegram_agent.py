@@ -375,6 +375,12 @@ def _process_message(chat_id: str, text: str) -> str:
             tools=TOOLS,
             messages=messages,
         )
+        try:
+            import journal as _journal
+            _journal.log_api_call(config.CLAUDE_ROUTINE_MODEL,
+                                  response.usage.input_tokens, response.usage.output_tokens)
+        except Exception:
+            pass
 
         # Append assistant response (serialized for JSON storage)
         messages.append({

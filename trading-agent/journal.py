@@ -26,6 +26,7 @@ def _get_conn() -> sqlite3.Connection:
         _conn = sqlite3.connect(config.DB_FILE, check_same_thread=False)
         _conn.row_factory = sqlite3.Row
         _conn.execute("PRAGMA journal_mode=WAL")    # concurrent readers + writer
+        _conn.execute("PRAGMA busy_timeout=5000")   # wait instead of erroring if another conn holds the lock
         _conn.execute("PRAGMA synchronous=NORMAL")  # safe with WAL, 2× faster writes
         _conn.execute("PRAGMA cache_size=-32000")   # 32 MB page cache in RAM
         _conn.execute("PRAGMA temp_store=MEMORY")   # temp tables in RAM
@@ -42,6 +43,11 @@ def _migrate_db(conn: sqlite3.Connection) -> None:
         "partial_pnl":      "ALTER TABLE trades ADD COLUMN partial_pnl REAL DEFAULT 0",
         "atr":              "ALTER TABLE trades ADD COLUMN atr REAL",
         "strategy_type":    "ALTER TABLE trades ADD COLUMN strategy_type TEXT DEFAULT 'mr'",
+        # Instrumentation (2026-06-12) — exit autopsy + R-multiple expectancy
+        "exit_reason":      "ALTER TABLE trades ADD COLUMN exit_reason TEXT",
+        "initial_risk":     "ALTER TABLE trades ADD COLUMN initial_risk REAL",   # ₹ at stop when entered
+        "mfe_price":        "ALTER TABLE trades ADD COLUMN mfe_price REAL",      # max favorable excursion
+        "mae_price":        "ALTER TABLE trades ADD COLUMN mae_price REAL",      # max adverse excursion
     }
     for col, sql in migrations.items():
         if col not in existing:
@@ -86,6 +92,16 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_trades_status
             ON trades (status)
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS api_calls (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp     TEXT NOT NULL,
+                model         TEXT NOT NULL,
+                input_tokens  INTEGER DEFAULT 0,
+                output_tokens INTEGER DEFAULT 0,
+                cost_inr      REAL DEFAULT 0.0
+            )
+        """)
         conn.commit()
     logger.info("Journal DB initialised at %s", config.DB_FILE)
 
@@ -93,6 +109,20 @@ def init_db() -> None:
 def log_trade(trade_data: dict[str, Any]) -> int:
     """Insert a new trade record; returns the new row id."""
     now_ist = datetime.now(IST).isoformat()
+
+    # Initial risk in ₹ — capital lost if the original stop fires full-size.
+    # This is the "R" denominator for expectancy; without it, P&L across
+    # different position sizes can't be compared.
+    initial_risk = None
+    try:
+        _entry = float(trade_data.get("price") or 0)
+        _sl = float(trade_data.get("stop_loss") or 0)
+        _qty = int(trade_data.get("quantity") or 0)
+        if _entry > 0 and 0 < _sl < _entry and _qty > 0:
+            initial_risk = round((_entry - _sl) * _qty, 2)
+    except (TypeError, ValueError):
+        pass
+
     with _get_conn() as conn:
         cur = conn.execute("""
             INSERT INTO trades (
@@ -100,13 +130,13 @@ def log_trade(trade_data: dict[str, Any]) -> int:
                 entry_price, stop_loss, target, trade_type,
                 reasoning, confidence, self_correction_note,
                 kite_order_id, kite_sl_order_id, status,
-                atr, strategy_type
+                atr, strategy_type, initial_risk
             ) VALUES (
                 :timestamp, :symbol, :action, :quantity,
                 :entry_price, :stop_loss, :target, :trade_type,
                 :reasoning, :confidence, :self_correction_note,
                 :kite_order_id, :kite_sl_order_id, 'open',
-                :atr, :strategy_type
+                :atr, :strategy_type, :initial_risk
             )
         """, {
             "timestamp": trade_data.get("timestamp", now_ist),
@@ -124,6 +154,7 @@ def log_trade(trade_data: dict[str, Any]) -> int:
             "kite_sl_order_id": trade_data.get("kite_sl_order_id", ""),
             "atr": trade_data.get("atr"),
             "strategy_type": trade_data.get("strategy_type", "mr"),
+            "initial_risk": initial_risk,
         })
         conn.commit()
         row_id = cur.lastrowid
@@ -154,11 +185,18 @@ def get_all_closed_trades_with_signals() -> list[dict]:
     """
     Return all closed trades that have a stored entry_signals blob.
     Used by the bandit learning cycle to compute per-signal win rates.
+
+    outcome_pnl here is the TOTAL trade P&L (outcome + partial booking) — a
+    trade that banked +₹300 partial then scratched the runner is a WIN, not a
+    loss. The bare outcome_pnl column was misclassifying those and skewing
+    the signal weights.
     """
     import json as _json
     with _get_conn() as conn:
         rows = conn.execute("""
-            SELECT kite_order_id, outcome_pnl, entry_signals
+            SELECT kite_order_id,
+                   COALESCE(outcome_pnl, 0) + COALESCE(partial_pnl, 0) AS outcome_pnl,
+                   entry_signals
             FROM trades
             WHERE status = 'closed'
               AND outcome_pnl IS NOT NULL
@@ -179,8 +217,14 @@ def get_all_closed_trades_with_signals() -> list[dict]:
     return result
 
 
-def update_outcome(kite_order_id: str, exit_price: float, pnl: float) -> None:
-    """Mark a trade as closed with its exit price and P&L."""
+def update_outcome(kite_order_id: str, exit_price: float, pnl: float,
+                   exit_reason: str = "") -> None:
+    """Mark a trade as closed with its exit price, P&L, and WHY it exited.
+
+    exit_reason vocabulary (keep stable — analysis groups by it):
+      sl_hit | target_hit | time_stop | sector_collapse | eod_squareoff |
+      loss_limit_squareoff | claude_halt | claude_sell | sl_or_external
+    """
     now_ist = datetime.now(IST).isoformat()
     with _get_conn() as conn:
         conn.execute("""
@@ -188,6 +232,7 @@ def update_outcome(kite_order_id: str, exit_price: float, pnl: float) -> None:
             SET outcome_pnl    = :pnl,
                 exit_price     = :exit_price,
                 exit_timestamp = :exit_ts,
+                exit_reason    = :exit_reason,
                 status         = 'closed'
             WHERE kite_order_id = :order_id
               AND status = 'open'
@@ -195,10 +240,118 @@ def update_outcome(kite_order_id: str, exit_price: float, pnl: float) -> None:
             "pnl": pnl,
             "exit_price": exit_price,
             "exit_ts": now_ist,
+            "exit_reason": exit_reason or "unknown",
             "order_id": kite_order_id,
         })
         conn.commit()
-    logger.info("Journal: updated outcome order_id=%s pnl=%.2f", kite_order_id, pnl)
+    logger.info("Journal: updated outcome order_id=%s pnl=%.2f reason=%s",
+                kite_order_id, pnl, exit_reason or "unknown")
+
+
+def update_excursions(ltp_by_symbol: dict[str, float]) -> None:
+    """
+    Update max-favorable / max-adverse excursion for every open trade.
+    Called once per cycle with the LTP cache — 5-minute granularity is what we
+    have, and it's enough to answer "did this trade ever reach +1R / -0.5R".
+    """
+    if not ltp_by_symbol:
+        return
+    with _get_conn() as conn:
+        for symbol, ltp in ltp_by_symbol.items():
+            if not ltp or ltp <= 0:
+                continue
+            conn.execute("""
+                UPDATE trades
+                SET mfe_price = MAX(COALESCE(mfe_price, entry_price), :ltp),
+                    mae_price = MIN(COALESCE(mae_price, entry_price), :ltp)
+                WHERE symbol = :symbol AND status = 'open'
+            """, {"ltp": float(ltp), "symbol": symbol})
+        conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Claude API cost tracking
+# ---------------------------------------------------------------------------
+
+def log_api_call(model: str, input_tokens: int, output_tokens: int) -> None:
+    """Record one Claude API call's token usage and INR cost."""
+    rates = config.CLAUDE_PRICING_USD_PER_MTOK.get(model, config.CLAUDE_PRICING_DEFAULT)
+    cost_usd = (input_tokens * rates[0] + output_tokens * rates[1]) / 1_000_000
+    cost_inr = round(cost_usd * config.USD_INR_RATE, 4)
+    with _get_conn() as conn:
+        conn.execute("""
+            INSERT INTO api_calls (timestamp, model, input_tokens, output_tokens, cost_inr)
+            VALUES (:ts, :model, :inp, :out, :cost)
+        """, {
+            "ts": datetime.now(IST).isoformat(),
+            "model": model,
+            "inp": int(input_tokens or 0),
+            "out": int(output_tokens or 0),
+            "cost": cost_inr,
+        })
+        conn.commit()
+
+
+def get_api_cost(target_date: Optional[date] = None) -> dict:
+    """Return {calls, cost_inr} for the given date (default today, IST).
+
+    Timestamps carry a +05:30 offset which SQLite's date() normalizes to UTC,
+    so shift back by 330 minutes to group by IST calendar day.
+    """
+    d = (target_date or datetime.now(IST).date()).isoformat()
+    with _get_conn() as conn:
+        row = conn.execute("""
+            SELECT COUNT(*) AS calls, COALESCE(SUM(cost_inr), 0) AS cost_inr
+            FROM api_calls WHERE date(timestamp, '+330 minutes') = :d
+        """, {"d": d}).fetchone()
+    return {"calls": row["calls"], "cost_inr": round(row["cost_inr"], 2)}
+
+
+# ---------------------------------------------------------------------------
+# Expectancy / kill-criteria analytics
+# ---------------------------------------------------------------------------
+
+def get_expectancy_stats(since_date: str) -> dict:
+    """
+    Expectancy in R over closed trades since `since_date` (inclusive) that have
+    a valid initial_risk. R per trade = (outcome_pnl + partial_pnl) / initial_risk.
+    Returns {n, wins, expectancy_r, total_r}.
+    """
+    with _get_conn() as conn:
+        rows = conn.execute("""
+            SELECT COALESCE(outcome_pnl, 0) + COALESCE(partial_pnl, 0) AS pnl,
+                   initial_risk
+            FROM trades
+            WHERE status = 'closed'
+              AND date(timestamp) >= :since
+              AND initial_risk IS NOT NULL AND initial_risk > 0
+        """, {"since": since_date}).fetchall()
+    if not rows:
+        return {"n": 0, "wins": 0, "expectancy_r": 0.0, "total_r": 0.0}
+    r_values = [r["pnl"] / r["initial_risk"] for r in rows]
+    wins = sum(1 for r in r_values if r > 0)
+    total_r = sum(r_values)
+    return {
+        "n": len(r_values),
+        "wins": wins,
+        "expectancy_r": round(total_r / len(r_values), 3),
+        "total_r": round(total_r, 2),
+    }
+
+
+def get_exit_reason_breakdown(target_date: Optional[date] = None) -> list[dict]:
+    """Per-exit-reason trade count and net P&L for the given date (default today)."""
+    d = (target_date or datetime.now(IST).date()).isoformat()
+    with _get_conn() as conn:
+        rows = conn.execute("""
+            SELECT COALESCE(exit_reason, 'unknown') AS reason,
+                   COUNT(*) AS n,
+                   ROUND(SUM(COALESCE(outcome_pnl, 0) + COALESCE(partial_pnl, 0)), 2) AS net_pnl
+            FROM trades
+            WHERE status = 'closed' AND date(exit_timestamp, '+330 minutes') = :d
+            GROUP BY reason ORDER BY net_pnl
+        """, {"d": d}).fetchall()
+    return [dict(r) for r in rows]
 
 
 def update_trailing_sl(kite_order_id: str, new_sl_price: float, new_sl_order_id: str) -> None:

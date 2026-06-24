@@ -1,9 +1,8 @@
 """
 agent.py — Claude-powered decision engine.
 
-Two model tiers:
-  - claude-sonnet  (CLAUDE_ROUTINE_MODEL)  for hold/exit decisions on existing positions
-  - claude-opus    (CLAUDE_ENTRY_MODEL)    for new trade-entry analysis
+Models come from config: CLAUDE_ROUTINE_MODEL (Telegram agent, learning) and
+CLAUDE_ENTRY_MODEL (new trade-entry decisions). Both currently point at Sonnet.
 
 All Claude calls return a structured JSON response validated here before
 being acted upon by main.py.
@@ -387,6 +386,10 @@ def _call_claude(model: str, context: str) -> dict:
             system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": context}],
         )
+        try:
+            journal.log_api_call(model, response.usage.input_tokens, response.usage.output_tokens)
+        except Exception:
+            pass  # cost tracking must never break a trading decision
         if not response.content or not response.content[0].text:
             logger.warning("Claude returned empty response (stop_reason=%s) — defaulting to none",
                            response.stop_reason)

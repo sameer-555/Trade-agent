@@ -63,8 +63,16 @@ def run_weekly_update(notify_fn=None) -> dict:
     notify_fn: optional callable(str) for Telegram alerts.
     Returns the profiles dict.
     """
+    # Profile the LIVE universe (seed + promoted dynamic adds), not just the
+    # static config list — otherwise promoted stocks trade forever on the
+    # default 50% win-rate profile and never earn win-rate sizing/R:R tiers.
+    try:
+        import market_scanner
+        universe = market_scanner.get_active_universe()
+    except Exception:
+        universe = config.STOCK_UNIVERSE
     symbols = [
-        s for s in config.STOCK_UNIVERSE
+        s for s in universe
         if s not in config.MEAN_REVERSION_BLACKLIST
     ]
 

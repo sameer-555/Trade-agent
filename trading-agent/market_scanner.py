@@ -632,10 +632,14 @@ def promote_emerging_stocks() -> list[dict]:
             WHERE w.date >= :cutoff
               AND d.symbol IS NULL
             GROUP BY w.symbol
-            HAVING appearances >= :min_apps
-               AND avg_vol_cr  >= :min_vol
-               AND close_price BETWEEN :min_price AND :max_price
-            ORDER BY appearances DESC, avg_vol_cr DESC
+            -- HAVING must use explicit aggregates: the bare alias `appearances`
+            -- resolves to dynamic_universe.appearances (NULL on every LEFT JOIN
+            -- miss), which silently filtered out ALL candidates — the promotion
+            -- job reported "+0 promotions" forever. Found 2026-06-12.
+            HAVING COUNT(DISTINCT w.date) >= :min_apps
+               AND AVG(w.volume_cr)       >= :min_vol
+               AND AVG(w.close_price) BETWEEN :min_price AND :max_price
+            ORDER BY COUNT(DISTINCT w.date) DESC, AVG(w.volume_cr) DESC
             LIMIT :cap
         """, {
             "cutoff":    cutoff,
@@ -796,3 +800,67 @@ def get_universe_snapshot() -> dict:
         counts[f"{r['status']}_{r['source']}"] = r["n"]
     counts["active_total"] = sum(n for k, n in counts.items() if k.startswith("active_"))
     return counts
+
+
+# ---------------------------------------------------------------------------
+# Swing universe (2026-06-18) — broad liquid set (NSE Nifty 500), replacing the
+# intraday-curated dynamic_universe for swing scanning. Far wider net (500 vs
+# ~130) while still excluding illiquid penny stocks that don't mean-revert.
+# ---------------------------------------------------------------------------
+
+_SWING_UNIVERSE_FILE = "swing_universe.json"
+_NSE_NIFTY500 = "https://archives.nseindia.com/content/indices/ind_nifty500list.csv"
+
+
+def refresh_swing_universe() -> int:
+    """Fetch the current Nifty 500 constituents from NSE and persist them.
+    Returns the count saved, or 0 on failure (existing file is kept)."""
+    import csv as _csv, io as _io, json as _json, datetime as _dt
+    try:
+        r = requests.get(_NSE_NIFTY500, headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
+        r.raise_for_status()
+        syms = sorted({
+            row["Symbol"].strip()
+            for row in _csv.DictReader(_io.StringIO(r.text))
+            if row.get("Series", "").strip() == "EQ" and row.get("Symbol", "").strip()
+        })
+        if len(syms) < 100:
+            logger.warning("Swing universe refresh: only %d symbols — keeping existing", len(syms))
+            return 0
+        with open(_SWING_UNIVERSE_FILE, "w") as f:
+            _json.dump({"updated": _dt.date.today().isoformat(),
+                        "source": "NSE Nifty 500", "symbols": syms}, f, indent=0)
+        logger.info("Swing universe refreshed: %d Nifty 500 stocks", len(syms))
+        return len(syms)
+    except Exception as exc:
+        logger.warning("Swing universe refresh failed (%s) — keeping existing file", exc)
+        return 0
+
+
+def get_swing_universe() -> list[str]:
+    """Return the broad liquid swing universe (Nifty 500). Refreshes if the
+    cached file is missing or older than 7 days. Falls back to STOCK_UNIVERSE."""
+    import json as _json, datetime as _dt, os as _os
+    path = _SWING_UNIVERSE_FILE
+    stale = True
+    try:
+        if _os.path.exists(path):
+            data = _json.load(open(path))
+            upd = data.get("updated", "")
+            if upd:
+                age = (_dt.date.today() - _dt.date.fromisoformat(upd)).days
+                stale = age > 7
+            if not stale and data.get("symbols"):
+                return data["symbols"]
+    except Exception:
+        pass
+    if stale:
+        refresh_swing_universe()
+    try:
+        data = _json.load(open(path))
+        if data.get("symbols"):
+            return data["symbols"]
+    except Exception:
+        pass
+    logger.warning("swing_universe.json unavailable — falling back to STOCK_UNIVERSE")
+    return list(config.STOCK_UNIVERSE)

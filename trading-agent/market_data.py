@@ -930,27 +930,16 @@ def _score_candidate(symbol: str, df: pd.DataFrame):
 
 def _load_avoided_sectors_from_notes() -> set:
     """
-    Parse the latest strategy_notes.json for sectors marked 'avoid'.
-    Only applies notes from today or yesterday — stale notes are ignored.
+    DISABLED 2026-06-17. The learning loop was auto-marking whole sectors 'avoid'
+    and it compounded: each losing day banned another sector (IT, then Pharma,
+    then Financial), removing ~40% of the universe from the scan — a doom loop
+    that starved the bot of trades and never let a banned sector redeem itself.
+
+    Sector context still reaches Claude through the morning briefing and live
+    sector_perf (which adjust *confidence*); it no longer hard-blocks scanning.
+    Returns an empty set so no sector is excluded outright.
     """
-    try:
-        path = Path("strategy_notes.json")
-        if not path.exists():
-            return set()
-        with path.open() as fh:
-            notes = json.load(fh)
-        if not notes:
-            return set()
-        latest = notes[-1]
-        note_date_str = latest.get("date", "")
-        if note_date_str:
-            note_date = date.fromisoformat(note_date_str)
-            if (datetime.now(IST).date() - note_date).days > 2:
-                return set()
-        sector_notes = latest.get("sector_notes", {})
-        return {s for s, note in sector_notes.items() if "avoid" in str(note).lower()}
-    except Exception:
-        return set()
+    return set()
 
 
 def _refresh_exit_map() -> None:
@@ -1065,4 +1054,93 @@ def scan_universe(
         len(candidates), len(symbols), len(top),
         f"  |  rejections: {rejection_summary}" if rejection_summary else "",
     )
+    return top
+
+
+# ---------------------------------------------------------------------------
+# Swing scan (2026-06-18 pivot) — daily oversold scan for multi-day delivery
+# holds. Same BB-lower + RSI≤33 + volume signal as the intraday scanner, but on
+# DAILY candles, with a fixed 5% stop (config.SWING_STOP_PCT, validated in
+# backtest_swing.py) and a +SWING_TARGET_RR target. Returns candidates in the
+# same shape the executor consumes, tagged strategy_type="swing".
+# ---------------------------------------------------------------------------
+
+def _score_swing_one(symbol: str):
+    """Fetch daily candles, score the latest bar for an oversold swing entry."""
+    try:
+        # NOTE: the MEAN_REVERSION_BLACKLIST is intraday-specific (no intraday
+        # bounce) and does NOT apply to multi-day swing — scan everything.
+        df = fetch_candles(symbol, interval=config.SWING_CANDLE_INTERVAL,
+                           days=config.SWING_LOOKBACK_DAYS)
+        if df is None or len(df) < 55:
+            return None
+        df = compute_indicators(df)
+        last = df.iloc[-1]
+        close = float(last["Close"])
+        rsi      = last.get("RSI_14")
+        bb_lower = last.get("BB_lower")
+        volume   = last.get("Volume")
+        vol_ma   = last.get("Volume_MA_20")
+        stoch_k  = last.get("Stoch_K")
+        atr      = last.get("ATR_14")
+
+        # Hard oversold gate (same ceiling as the validated signal)
+        if pd.isna(rsi) or float(rsi) > 33:
+            return None
+        if pd.isna(bb_lower) or close > float(bb_lower) * 1.01:   # at/near lower band
+            return None
+        if pd.isna(volume) or pd.isna(vol_ma) or float(vol_ma) == 0:
+            return None
+        vol_ratio = float(volume) / float(vol_ma)
+
+        # Score (RSI tiers + BB touch + stochastic + volume)
+        score = 0.0
+        bb_hit = close <= float(bb_lower) * 1.002
+        if bb_hit:
+            score += 3
+        r = float(rsi)
+        score += 5 if r < 25 else 3 if r < 30 else 1
+        if not pd.isna(stoch_k) and float(stoch_k) < 20:
+            score += 2
+        if vol_ratio > 1.5:
+            score += 1
+        if score < config.MIN_ENTRY_SCORE:
+            return None
+
+        stop_loss = round(close * (1 - config.SWING_STOP_PCT), 2)
+        risk = close - stop_loss
+        target = round(close + config.SWING_TARGET_RR * risk, 2)
+        return {
+            "symbol":        symbol,
+            "score":         score,
+            "direction":     "buy",
+            "strategy_type": "swing",
+            "rsi":           round(r, 1),
+            "bb_signal":     bb_hit,
+            "stoch_k":       round(float(stoch_k), 1) if not pd.isna(stoch_k) else 50.0,
+            "volume_ratio":  round(vol_ratio, 2),
+            "close":         close,
+            "atr":           round(float(atr), 2) if not pd.isna(atr) else None,
+            "stop_loss":     stop_loss,
+            "target":        target,
+        }
+    except Exception as exc:
+        logger.warning("swing scan error for %s: %s", symbol, exc)
+        return None
+
+
+def scan_swing(symbols: list[str], top_n: int = 10, workers: int = 20) -> list[dict]:
+    """Daily oversold swing scan. Returns top_n candidates by score, highest first."""
+    syms = list(symbols)   # intraday blacklist does not apply to swing
+    candidates: list[dict] = []
+    try:
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="swing") as pool:
+            for res in pool.map(_score_swing_one, syms):
+                if res:
+                    candidates.append(res)
+    except RuntimeError:
+        pass  # interpreter shutting down
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    top = candidates[:top_n]
+    logger.info("Swing scan: %d/%d oversold candidates, top %d", len(candidates), len(syms), len(top))
     return top

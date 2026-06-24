@@ -128,7 +128,7 @@ def _build_trade_summary(trades: list[dict]) -> str:
         # Extract just the first ~80 chars of reasoning (key signals only)
         reasoning = t.get("reasoning", "")[:80]
         lines.append(
-            f"{t.get('timestamp','')[:5]:<6}  {t.get('symbol',''):<12}  "
+            f"{t.get('timestamp','')[11:16]:<6}  {t.get('symbol',''):<12}  "
             f"{t.get('quantity',0):>4}  {t.get('confidence',0):>5.2f}  "
             f"{pnl_str:>9}  {reasoning}"
         )
@@ -284,6 +284,11 @@ def run_daily_learning() -> Optional[dict]:
             system=LEARNING_PROMPT,
             messages=[{"role": "user", "content": user_message}],
         )
+        try:
+            journal.log_api_call(config.CLAUDE_ROUTINE_MODEL,
+                                 response.usage.input_tokens, response.usage.output_tokens)
+        except Exception:
+            pass
         text = response.content[0].text.strip()
 
         # Extract JSON — handle markdown fences and stray text

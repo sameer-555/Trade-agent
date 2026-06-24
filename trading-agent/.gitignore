@@ -4,8 +4,14 @@ alerts_config.json
 
 # Runtime data
 journal.db
+journal.db-*
+journal.db.backup*
 trading_agent.log
 *.log
+chat_history.json
+bot_state.json
+bot.pid
+*.tmp
 
 # Python
 __pycache__/
@@ -19,3 +25,7 @@ build/
 
 # OS
 .DS_Store
+
+# rotated / suffixed logs (the *.log pattern misses .log.1, .log.2, ...)
+*.log.*
+*.json.log

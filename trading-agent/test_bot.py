@@ -72,8 +72,8 @@ def test_config_orb():
 def test_config_trailing():
     import config
     assert 0 < config.TRAILING_SL_PCT < 0.05
-    assert 0 < config.TRAILING_SL_ATR_MULT < 2.0
-    assert 0 < config.TRAILING_SL_ACTIVATION_PCT < 0.02
+    assert 0 < config.TRAILING_SL_ATR_MULT <= 2.0
+    assert 0 < config.TRAILING_SL_ACTIVATION_RR <= 2.0   # trail activates at +N × R
 
 
 @test("Config: risk hard limits self-consistent")
@@ -317,7 +317,7 @@ def test_trailing_mr():
     else:
         trail_dist = config.TRAILING_SL_ATR_MULT * atr
     new_sl = round(ltp - trail_dist, 2)
-    expected = round(185.0 - 0.5 * 2.0, 2)   # 185 - 1.0 = 184.0
+    expected = round(185.0 - config.TRAILING_SL_ATR_MULT * 2.0, 2)
     assert new_sl == expected, f"MR trail wrong: got {new_sl}, expected {expected}"
 
 
@@ -444,6 +444,394 @@ def test_scanner_emerging():
     print(f"         {len(result)} symbols in watchlist with ≥1 appearance", end="")
 
 
+# ---------------------------------------------------------------------------
+# 10. Audit regression tests (2026-06-12 fixes)
+# ---------------------------------------------------------------------------
+
+@test("Sizing: multiplier stack cannot breach per-trade risk hard cap")
+def test_sizing_risk_cap():
+    import main, config
+    orig_profiles = main.weekly_backtest.load_profiles
+    orig_risk_pct = config.AGENT_RISK_PARAMS["per_trade_stop_loss_pct"]
+    # Worst case: high win-rate (×1.20), best tier (×1.25), choppy regime (×1.15),
+    # per-trade risk already at the agent ceiling (4%) → uncapped would be 6.9%
+    main.weekly_backtest.load_profiles = lambda: {"TESTX": {"win_rate": 0.70}}
+    config.AGENT_RISK_PARAMS["per_trade_stop_loss_pct"] = \
+        config.HARD_LIMITS["per_trade_stop_loss_pct_max"]
+    try:
+        capital = 300_000.0
+        limits = {"current_capital": capital, "max_position_size": capital * 0.35}
+        candidate = {"direction": "buy", "rsi": 27.0, "strategy_type": "mr"}  # Tier 2
+        qty, win_rate = main._size_buy_position(
+            "TESTX", price_est=100.0, sl_price=98.0, claude_qty=10_000,
+            limits=limits, regime_mult=1.15, candidate=candidate,
+        )
+        assert win_rate == 0.70
+        risk_at_stop = qty * (100.0 - 98.0)
+        max_risk = capital * config.HARD_LIMITS["per_trade_stop_loss_pct_max"]
+        assert risk_at_stop <= max_risk + 1e-6, (
+            f"risk at stop ₹{risk_at_stop:.0f} exceeds hard cap ₹{max_risk:.0f}"
+        )
+        max_value = capital * config.HARD_LIMITS["position_size_pct_max"]
+        assert qty * 100.0 <= max_value + 1e-6, (
+            f"position value ₹{qty * 100.0:.0f} exceeds hard cap ₹{max_value:.0f}"
+        )
+    finally:
+        main.weekly_backtest.load_profiles = orig_profiles
+        config.AGENT_RISK_PARAMS["per_trade_stop_loss_pct"] = orig_risk_pct
+
+
+@test("Risk: daily limit counts unrealized losses, ignores unrealized profit")
+def test_daily_limit_unrealized():
+    import risk_manager
+    # realized -20k + unrealized -15k = -35k breaches a 30k limit
+    assert risk_manager._breaches_daily_limit(-20_000, -15_000, 30_000) is True
+    # unrealized PROFIT must not mask a realized breach
+    assert risk_manager._breaches_daily_limit(-31_000, +50_000, 30_000) is True
+    # mild day — no breach
+    assert risk_manager._breaches_daily_limit(-5_000, -2_000, 30_000) is False
+
+
+@test("Squareoff: only journaled MIS positions are closed")
+def test_squareoff_scope():
+    import risk_manager, journal
+    calls = []
+
+    class StubKite:
+        def get_orders(self): return []
+        def get_portfolio(self):
+            return {"net": [
+                {"tradingsymbol": "MANUALPOS", "quantity": 10, "product": "MIS", "exchange": "NSE"},
+                {"tradingsymbol": "CNCHOLD",   "quantity": 5,  "product": "CNC", "exchange": "NSE"},
+                {"tradingsymbol": "BOTPOS",    "quantity": 7,  "product": "MIS", "exchange": "NSE"},
+            ]}
+        def cancel_order(self, oid): pass
+        def place_order(self, **kw):
+            calls.append(kw)
+            return "stub-order-id"
+
+    orig = journal.get_open_trades
+    journal.get_open_trades = lambda: [{"symbol": "BOTPOS"}]
+    try:
+        risk_manager.auto_squareoff_all(StubKite())
+    finally:
+        journal.get_open_trades = orig
+    assert len(calls) == 1, f"expected 1 squareoff order, got {len(calls)}: {calls}"
+    assert calls[0]["symbol"] == "BOTPOS" and calls[0]["quantity"] == 7
+
+
+@test("Morning reset: AGENT_RISK_PARAMS restore to defaults + overrides re-apply")
+def test_param_reset_and_overrides():
+    import main, config, json as _json
+    from pathlib import Path as _Path
+    overrides_path = _Path("runtime_overrides.json")
+    orig_text = overrides_path.read_text() if overrides_path.exists() else None
+    orig_params = dict(config.AGENT_RISK_PARAMS)
+    orig_conf = config.MIN_ENTRY_CONFIDENCE
+    try:
+        # Simulate Claude loosening a param in-session
+        config.AGENT_RISK_PARAMS["position_size_pct"] = 0.34
+        config.AGENT_RISK_PARAMS.update(config.DEFAULT_RISK_PARAMS)
+        assert config.AGENT_RISK_PARAMS["position_size_pct"] == \
+            config.DEFAULT_RISK_PARAMS["position_size_pct"]
+        # Owner override must re-apply on top of defaults and be reported
+        overrides_path.write_text(_json.dumps({"max_open_positions": 3}))
+        applied = main._load_runtime_overrides()
+        assert applied == {"max_open_positions": 3}, f"unexpected: {applied}"
+        assert config.AGENT_RISK_PARAMS["max_open_positions"] == 3
+    finally:
+        if orig_text is None:
+            overrides_path.unlink(missing_ok=True)
+        else:
+            overrides_path.write_text(orig_text)
+        config.AGENT_RISK_PARAMS.update(orig_params)
+        config.MIN_ENTRY_CONFIDENCE = orig_conf
+
+
+@test("Telegram: owner gate fails closed when owner_chat_id missing")
+def test_owner_gate_fails_closed():
+    import alerts
+    replies = []
+    orig_owner = alerts._get_owner_chat_id
+    orig_reply = alerts._send_reply
+    alerts._get_owner_chat_id = lambda: ""
+    alerts._send_reply = lambda chat_id, html: replies.append((chat_id, html))
+    try:
+        alerts._handle_command("999999", "/status")
+        assert replies == [], f"non-owner got a reply with no owner configured: {replies}"
+    finally:
+        alerts._get_owner_chat_id = orig_owner
+        alerts._send_reply = orig_reply
+
+
+@test("DRY RUN SL: candle-low dip detector behaves sanely")
+def test_dip_detector():
+    import main, market_data
+    from datetime import timedelta
+    now = datetime.now(IST)
+    # Entry just now → no COMPLETED candles since entry → never triggers
+    assert main._dip_below_sl_since_entry("RELIANCE", 999_999.0, now.isoformat()) is False
+    # Entry 30h ago with an absurdly high stop → must trigger if data is available
+    df = market_data.fetch_candles("RELIANCE", interval="5m", days=1)
+    if df is not None and len(df) >= 3:
+        old_entry = (now - timedelta(hours=30)).isoformat()
+        assert main._dip_below_sl_since_entry("RELIANCE", 999_999.0, old_entry) is True
+    # Garbage input → False, never an exception
+    assert main._dip_below_sl_since_entry("RELIANCE", 100.0, "not-a-timestamp") is False
+
+
+# ---------------------------------------------------------------------------
+# 11. Instrumentation tests (2026-06-12: exit_reason, R, MFE/MAE, API cost)
+# ---------------------------------------------------------------------------
+
+@test("Journal: initial_risk computed on entry, exit_reason stored on close")
+def test_instrumentation_risk_and_reason():
+    import journal, sqlite3, config
+    journal.init_db()
+    oid = "TEST_INSTR_001"
+    try:
+        journal.log_trade({
+            "symbol": "TESTINSTR", "action": "buy", "quantity": 10,
+            "price": 100.0, "stop_loss": 98.0, "target": 105.0,
+            "kite_order_id": oid,
+        })
+        journal.update_outcome(oid, 105.0, 500.0, exit_reason="target_hit")
+        c = sqlite3.connect(config.DB_FILE); c.row_factory = sqlite3.Row
+        row = c.execute("SELECT * FROM trades WHERE kite_order_id = ?", (oid,)).fetchone()
+        c.close()
+        assert row["initial_risk"] == 20.0, f"initial_risk wrong: {row['initial_risk']}"  # (100-98)*10
+        assert row["exit_reason"] == "target_hit", f"exit_reason wrong: {row['exit_reason']}"
+        assert row["status"] == "closed"
+    finally:
+        c = sqlite3.connect(config.DB_FILE)
+        c.execute("DELETE FROM trades WHERE kite_order_id = ?", (oid,))
+        c.commit(); c.close()
+
+
+@test("Journal: MFE/MAE excursions track high and low water marks")
+def test_instrumentation_excursions():
+    import journal, sqlite3, config
+    journal.init_db()
+    oid = "TEST_INSTR_002"
+    try:
+        journal.log_trade({
+            "symbol": "TESTEXC", "action": "buy", "quantity": 5,
+            "price": 200.0, "stop_loss": 196.0, "kite_order_id": oid,
+        })
+        journal.update_excursions({"TESTEXC": 204.0})   # rally
+        journal.update_excursions({"TESTEXC": 197.5})   # dip
+        journal.update_excursions({"TESTEXC": 201.0})   # recover — must not shrink marks
+        c = sqlite3.connect(config.DB_FILE); c.row_factory = sqlite3.Row
+        row = c.execute("SELECT mfe_price, mae_price FROM trades WHERE kite_order_id = ?",
+                        (oid,)).fetchone()
+        c.close()
+        assert row["mfe_price"] == 204.0, f"MFE wrong: {row['mfe_price']}"
+        assert row["mae_price"] == 197.5, f"MAE wrong: {row['mae_price']}"
+    finally:
+        c = sqlite3.connect(config.DB_FILE)
+        c.execute("DELETE FROM trades WHERE kite_order_id = ?", (oid,))
+        c.commit(); c.close()
+
+
+@test("Journal: expectancy-in-R math is correct")
+def test_instrumentation_expectancy():
+    import journal, sqlite3, config
+    journal.init_db()
+    marker = "TEST_INSTR_EXP"
+    try:
+        c = sqlite3.connect(config.DB_FILE)
+        # Two synthetic closed trades parked in 2099: +2R and -1R → expectancy +0.5R
+        c.execute("""INSERT INTO trades (timestamp, symbol, action, quantity, entry_price,
+                     status, outcome_pnl, partial_pnl, initial_risk, kite_order_id)
+                     VALUES ('2099-01-01T10:00:00', 'TESTEXP', 'buy', 1, 100,
+                     'closed', 200.0, 0, 100.0, ?)""", (marker + "_1",))
+        c.execute("""INSERT INTO trades (timestamp, symbol, action, quantity, entry_price,
+                     status, outcome_pnl, partial_pnl, initial_risk, kite_order_id)
+                     VALUES ('2099-01-01T11:00:00', 'TESTEXP', 'buy', 1, 100,
+                     'closed', -100.0, 0, 100.0, ?)""", (marker + "_2",))
+        c.commit(); c.close()
+        stats = journal.get_expectancy_stats("2099-01-01")
+        assert stats["n"] == 2 and stats["wins"] == 1, f"bad counts: {stats}"
+        assert stats["expectancy_r"] == 0.5, f"expectancy wrong: {stats}"
+        assert stats["total_r"] == 1.0, f"total_r wrong: {stats}"
+    finally:
+        c = sqlite3.connect(config.DB_FILE)
+        c.execute("DELETE FROM trades WHERE kite_order_id LIKE 'TEST_INSTR_EXP%'")
+        c.commit(); c.close()
+
+
+@test("Journal: API cost logged at correct Sonnet 4.6 INR rate")
+def test_instrumentation_api_cost():
+    import journal, sqlite3, config
+    journal.init_db()
+    before = journal.get_api_cost()["cost_inr"]
+    journal.log_api_call("claude-sonnet-4-6", input_tokens=10_000, output_tokens=1_000)
+    after = journal.get_api_cost()
+    try:
+        # 10k in × $3/M + 1k out × $15/M = $0.045 → ₹3.96 @ 88
+        expected = round((10_000 * 3.0 + 1_000 * 15.0) / 1e6 * config.USD_INR_RATE, 2)
+        delta = round(after["cost_inr"] - before, 2)
+        # ±1 paisa tolerance: get_api_cost rounds the daily SUM to 2 dp, so when
+        # other rows already exist today the delta can double-round by a paisa.
+        assert abs(delta - expected) < 0.015, f"cost delta ₹{delta} != expected ₹{expected}"
+    finally:
+        c = sqlite3.connect(config.DB_FILE)
+        c.execute("DELETE FROM api_calls WHERE id = (SELECT MAX(id) FROM api_calls)")
+        c.commit(); c.close()
+
+
+@test("DRY RUN fill: aborts instead of fabricating ₹1.00 when price is unfetchable")
+def test_no_fabricated_fill():
+    import main, market_data, config
+    assert config.DRY_RUN, "test assumes DRY_RUN"
+
+    class DeadKite:
+        def get_quote(self, *a, **k):
+            raise RuntimeError("no quote")
+
+    orig_kite, orig_ltp, orig_candles = main._kite, market_data.get_ltp, market_data.fetch_candles
+    main._kite = DeadKite()
+    market_data.get_ltp = lambda s: 0.0
+    market_data.fetch_candles = lambda *a, **k: None
+    try:
+        # Every price source fails → must return None (not a 1.0-based phantom fill).
+        # The old code returned ~₹1.00 here, which booked the -₹17,175 TATACOMM loss.
+        result = main._wait_for_fill("DRYRUN_SELL_TESTNOFILL_123")
+        assert result is None, f"expected None (aborted fill), got {result}"
+    finally:
+        main._kite, market_data.get_ltp, market_data.fetch_candles = orig_kite, orig_ltp, orig_candles
+
+
+@test("Bandit learning: partial-booked winners count as wins, not losses")
+def test_bandit_includes_partial_pnl():
+    import journal, sqlite3, config
+    journal.init_db()
+    oid = "TEST_BANDIT_001"
+    try:
+        c = sqlite3.connect(config.DB_FILE)
+        # Banked +300 partial, runner scratched -50 → total +250 = a WIN
+        c.execute("""INSERT INTO trades (timestamp, symbol, action, quantity, entry_price,
+                     status, outcome_pnl, partial_pnl, entry_signals, kite_order_id)
+                     VALUES ('2099-02-01T10:00:00', 'TESTBANDIT', 'buy', 5, 100,
+                     'closed', -50.0, 300.0, '{"rsi": 27}', ?)""", (oid,))
+        c.commit(); c.close()
+        rows = journal.get_all_closed_trades_with_signals()
+        row = next(r for r in rows if r["kite_order_id"] == oid)
+        assert row["outcome_pnl"] == 250.0, (
+            f"bandit P&L wrong: {row['outcome_pnl']} (should be outcome+partial = 250)"
+        )
+    finally:
+        c = sqlite3.connect(config.DB_FILE)
+        c.execute("DELETE FROM trades WHERE kite_order_id = ?", (oid,))
+        c.commit(); c.close()
+
+
+@test("Scanner: promotion query resolves alias collision (HAVING bug, 2026-06-12)")
+def test_promotion_alias_collision():
+    import market_scanner, sqlite3, config
+    from datetime import datetime, timedelta
+    market_scanner.init_scanner_db()
+    # Raise the volume bar so ONLY the synthetic symbol can qualify — keeps the
+    # test from promoting real watchlist symbols as a side effect.
+    orig_vol = market_scanner._PROMO_MIN_AVG_VOL_CR
+    market_scanner._PROMO_MIN_AVG_VOL_CR = 1_000_000.0
+    sym = "TESTPROMO"
+    try:
+        c = sqlite3.connect(config.DB_FILE)
+        for i in range(3):
+            d = (datetime.now(IST).date() - timedelta(days=i)).isoformat()
+            c.execute("""INSERT OR REPLACE INTO watchlist_candidates
+                         (date, symbol, reason, pct_change, volume_cr, close_price, rank)
+                         VALUES (?, ?, 'top_gainer', 2.0, 2000000.0, 500.0, 1)""", (d, sym))
+        c.commit(); c.close()
+        promoted = market_scanner.promote_emerging_stocks()
+        names = [p["symbol"] for p in promoted]
+        # Before the fix this returned [] every time: bare `appearances` in HAVING
+        # bound to dynamic_universe.appearances (NULL) instead of the COUNT alias.
+        assert sym in names, f"promotion still broken — got {names}"
+    finally:
+        market_scanner._PROMO_MIN_AVG_VOL_CR = orig_vol
+        c = sqlite3.connect(config.DB_FILE)
+        c.execute("DELETE FROM watchlist_candidates WHERE symbol = ?", (sym,))
+        c.execute("DELETE FROM dynamic_universe WHERE symbol = ?", (sym,))
+        c.commit(); c.close()
+
+
+@test("Swing cycle: entry places CNC + GTT bracket and journals; max-hold exits it")
+def test_swing_entry_exit():
+    import main, market_data, config, sqlite3
+    from datetime import timedelta
+    from kite_client import KiteClient
+    assert config.DRY_RUN
+
+    k = KiteClient()
+    k.get_quote = lambda *a, **kw: {}          # force the deterministic price path
+    orig_ltp, orig_fetch, orig_kite = market_data.get_ltp, market_data.fetch_candles, main._kite
+    market_data.get_ltp = lambda s: 1300.0
+    main._kite = k
+    oid = None
+    cand = {"symbol": "RELIANCE", "close": 1300.0, "stop_loss": 1235.0, "target": 1430.0,
+            "rsi": 28.0, "volume_ratio": 1.8, "atr": 20.0, "strategy_type": "swing"}
+    try:
+        assert main._place_swing_entry(cand, capital=300_000.0), "entry returned False"
+        c = sqlite3.connect(config.DB_FILE); c.row_factory = sqlite3.Row
+        row = c.execute("SELECT * FROM trades WHERE symbol='RELIANCE' AND status='open' "
+                        "ORDER BY id DESC LIMIT 1").fetchone()
+        c.close()
+        oid = row["kite_order_id"]
+        assert row["strategy_type"] == "swing"
+        assert row["trade_type"] == "delivery"          # CNC, not intraday MIS
+        assert str(row["kite_sl_order_id"]).startswith("DRYRUN_GTT"), "no GTT bracket"
+        # stop is 5% below the actual fill
+        assert abs((row["entry_price"] - row["stop_loss"]) / row["entry_price"] - 0.05) < 0.001
+
+        # backdate past max-hold; make stop/target check find nothing → max-hold path fires
+        c = sqlite3.connect(config.DB_FILE)
+        old = (datetime.now(IST) - timedelta(days=20)).isoformat()
+        c.execute("UPDATE trades SET timestamp=? WHERE kite_order_id=?", (old, oid))
+        c.commit(); c.close()
+        market_data.fetch_candles = lambda *a, **kw: None
+        main._manage_swing_positions()
+        c = sqlite3.connect(config.DB_FILE); c.row_factory = sqlite3.Row
+        r2 = c.execute("SELECT status, exit_reason FROM trades WHERE kite_order_id=?", (oid,)).fetchone()
+        c.close()
+        assert r2["status"] == "closed", "max-hold did not close the position"
+        assert "max_hold" in (r2["exit_reason"] or ""), f"wrong reason: {r2['exit_reason']}"
+    finally:
+        market_data.get_ltp, market_data.fetch_candles, main._kite = orig_ltp, orig_fetch, orig_kite
+        if oid:
+            c = sqlite3.connect(config.DB_FILE)
+            c.execute("DELETE FROM trades WHERE kite_order_id=?", (oid,))
+            c.commit(); c.close()
+
+
+@test("Swing scan: runs on daily candles, returns valid candidate structure")
+def test_swing_scan():
+    import market_data, config
+    out = market_data.scan_swing(["RELIANCE", "TCS", "TATASTEEL"], top_n=5)
+    assert isinstance(out, list)
+    for c in out:   # may be empty if nothing oversold today — that's valid
+        assert c["strategy_type"] == "swing"
+        assert c["stop_loss"] < c["close"] < c["target"], f"bad levels: {c}"
+        # stop must be ~5% (SWING_STOP_PCT) below close
+        implied = (c["close"] - c["stop_loss"]) / c["close"]
+        assert abs(implied - config.SWING_STOP_PCT) < 0.001, f"stop not {config.SWING_STOP_PCT}: {implied}"
+
+
+@test("GTT: OCO place/modify/delete work in DRY_RUN (swing persistent stops)")
+def test_gtt_methods():
+    import config
+    assert config.DRY_RUN, "test assumes DRY_RUN"
+    from kite_client import KiteClient
+    k = KiteClient()   # __init__ starts a daemon loop but opens no MCP session
+    gid = k.place_gtt_oco("INFY", "NSE", quantity=10, last_price=1500.0,
+                          stop_trigger=1425.0, target_trigger=1575.0)
+    assert gid.startswith("DRYRUN_GTT_INFY"), f"bad gtt id: {gid}"
+    # modify returns the same id; delete + get_gtts must not raise
+    assert k.modify_gtt_oco(gid, "INFY", "NSE", 10, 1520.0, 1450.0, 1575.0) == gid
+    k.delete_gtt(gid)
+
+
 @test("Syntax: all bot modules parse cleanly")
 def test_syntax():
     import ast
@@ -496,6 +884,22 @@ if __name__ == "__main__":
     test_scanner_db()
     test_scanner_save()
     test_scanner_emerging()
+    test_sizing_risk_cap()
+    test_daily_limit_unrealized()
+    test_squareoff_scope()
+    test_param_reset_and_overrides()
+    test_owner_gate_fails_closed()
+    test_dip_detector()
+    test_instrumentation_risk_and_reason()
+    test_instrumentation_excursions()
+    test_instrumentation_expectancy()
+    test_instrumentation_api_cost()
+    test_no_fabricated_fill()
+    test_swing_scan()
+    test_swing_entry_exit()
+    test_gtt_methods()
+    test_bandit_includes_partial_pnl()
+    test_promotion_alias_collision()
     test_syntax()
 
     passed = sum(1 for _, ok, _ in _results if ok)
